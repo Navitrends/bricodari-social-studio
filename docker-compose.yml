@@ -29,6 +29,8 @@ services:
       DATABASE_URL: postgresql+psycopg2://bricodari:bricodari@db:5432/bricodari_social
       FRONTEND_DIR: /app/frontend_dist
       UPLOAD_DIR: /app/uploads
+      # Catalogue produits = DB veille prix (fichier monté dans ./data)
+      CATALOG_DB_PATH: /app/data/bricodari_catalog.db
     ports:
       - "8001:8001"
     volumes:
