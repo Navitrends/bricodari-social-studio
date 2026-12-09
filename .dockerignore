@@ -1,0 +1,15 @@
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/*.db
+.git
+.env.local
+frontend/dist
+uploads/*
+!uploads/.gitkeep
+data/*
+!data/.gitkeep
+*.log
+_tmp_var.py
+README.md

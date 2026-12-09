@@ -1,0 +1,17 @@
+.env
+.env.local
+*.db
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+frontend/dist/
+uploads/*
+!uploads/.gitkeep
+data/*
+!data/.gitkeep
+.DS_Store
+*.log
+.idea/
+.vscode/
