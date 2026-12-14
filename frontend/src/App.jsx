@@ -7215,6 +7215,7 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [pageRaw, setPage] = useState("home");
   const [profileOpen, setProfileOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const [posts, setPosts] = useState([]);
   const [filter, setFilter] = useState("all");
   const [createSeed, setCreateSeed] = useState(null);
@@ -7256,6 +7257,24 @@ export default function App() {
     const q = new URLSearchParams(window.location.search);
     if (q.get("social")) setPage("settings");
   }, [user]);
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [pageRaw]);
+
+  useEffect(() => {
+    if (!navOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") setNavOpen(false);
+    };
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [navOpen]);
 
   if (booting) {
     return (
@@ -7313,8 +7332,31 @@ export default function App() {
   }
 
   return (
-    <div className={`layout ${canEdit ? "" : "is-viewer"}`}>
-      <aside className="sidebar">
+    <div className={`layout ${canEdit ? "" : "is-viewer"} ${navOpen ? "nav-open" : ""}`}>
+      <header className="mobile-bar">
+        <button
+          className="mobile-menu-btn"
+          type="button"
+          aria-expanded={navOpen}
+          aria-controls="studio-nav"
+          onClick={() => setNavOpen((open) => !open)}
+        >
+          {navOpen ? "Fermer" : "Menu"}
+        </button>
+        <div className="mobile-brand">
+          <span className="brand-mark">B</span>
+          <strong>Social Studio</strong>
+        </div>
+        {canEdit ? (
+          <button className="mobile-create" type="button" onClick={() => setPage("chat")}>
+            Nouvelle
+          </button>
+        ) : <span />}
+      </header>
+      {navOpen ? (
+        <button className="nav-backdrop" type="button" aria-label="Fermer le menu" onClick={() => setNavOpen(false)} />
+      ) : null}
+      <aside className="sidebar" id="studio-nav">
         <div className="brand">
           <div className="brand-mark">B</div>
           <div>
