@@ -22,7 +22,7 @@ STORE_PATH = ROOT_DIR / "data" / "social_accounts.json"
 CONSENT_PATH = ROOT_DIR / "data" / "tiktok_posts.json"
 OAUTH_NETWORKS = ("pinterest", "tumblr", "reddit", "tiktok")
 USER_AGENT = "BricodariSocialStudio/0.1 (by u/bricodari)"
-TIKTOK_SCOPES = "user.info.basic,video.publish"
+TIKTOK_SCOPES = "user.info.basic,video.upload"
 TIKTOK_PRIVACY = (
     "PUBLIC_TO_EVERYONE",
     "MUTUAL_FOLLOW_FRIENDS",
@@ -505,6 +505,8 @@ def ensure_tiktok_token() -> str:
             }
             if expires_in:
                 patch["expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).isoformat()
+            if body.get("scope"):
+                patch["scope"] = body.get("scope")
             row = save_account("tiktok", patch)
             token = str(row.get("access_token") or "").strip()
     if token:
@@ -538,12 +540,41 @@ def query_tiktok_creator(token: str) -> dict[str, Any]:
     }
 
 
+def tiktok_granted_scopes() -> set[str]:
+    raw = str(account_row("tiktok").get("scope") or "")
+    return {part.strip() for part in raw.replace(" ", ",").split(",") if part.strip()}
+
+
+def tiktok_mode() -> str:
+    scopes = tiktok_granted_scopes()
+    if "video.publish" in scopes:
+        return "direct"
+    if "video.upload" in scopes or not scopes:
+        return "inbox"
+    return "inbox"
+
+
 async def tiktok_creator() -> dict[str, Any]:
     row = await refresh_if_needed("tiktok")
     token = str(row.get("access_token") or "").strip() or ensure_tiktok_token()
     if not token:
         raise HTTPException(status_code=400, detail="Connectez d’abord le compte TikTok")
-    return query_tiktok_creator(token)
+    mode = tiktok_mode()
+    if mode == "direct":
+        info = query_tiktok_creator(token)
+        info["mode"] = "direct"
+        return info
+    name = row.get("account_name") or "TikTok"
+    return {
+        "mode": "inbox",
+        "nickname": name,
+        "username": "",
+        "privacy_level_options": [],
+        "comment_disabled": True,
+        "duet_disabled": True,
+        "stitch_disabled": True,
+        "max_video_post_duration_sec": 0,
+    }
 
 
 def _read_consent() -> dict[str, Any]:
@@ -564,12 +595,27 @@ def tiktok_consent(post_id: int) -> dict[str, Any]:
 def store_tiktok_consent(post_id: int, consent: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(consent, dict) or not consent.get("confirmed"):
         raise HTTPException(status_code=400, detail="Confirmez l’envoi vers le compte TikTok affiché")
-    privacy = str(consent.get("privacy_level") or "").strip()
-    if privacy not in TIKTOK_PRIVACY:
-        raise HTTPException(status_code=400, detail="Choisissez la visibilité TikTok")
     token = ensure_tiktok_token()
     if not token:
         raise HTTPException(status_code=400, detail="Connectez d’abord le compte TikTok")
+    if tiktok_mode() == "inbox":
+        saved = {
+            "mode": "inbox",
+            "privacy_level": "",
+            "allow_comment": False,
+            "allow_duet": False,
+            "allow_stitch": False,
+            "nickname": account_row("tiktok").get("account_name") or "",
+            "confirmed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        store = _read_consent()
+        store[str(post_id)] = saved
+        CONSENT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONSENT_PATH.write_text(json.dumps(store, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return saved
+    privacy = str(consent.get("privacy_level") or "").strip()
+    if privacy not in TIKTOK_PRIVACY:
+        raise HTTPException(status_code=400, detail="Choisissez la visibilité TikTok")
     creator = query_tiktok_creator(token)
     options = creator.get("privacy_level_options") or []
     if privacy not in options:

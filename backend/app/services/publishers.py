@@ -351,39 +351,51 @@ def publish_tiktok(post: SocialPost, target: DeliveryTarget) -> dict[str, str]:
     if not token:
         raise PublishError("Connectez le compte TikTok dans Réglages avant de publier.")
     consent = social_accounts.tiktok_consent(post.id)
-    privacy = str(consent.get("privacy_level") or "")
-    if not privacy:
-        raise PublishError("Choisissez la visibilité TikTok dans la fenêtre de publication.")
+    if not consent.get("confirmed_at"):
+        raise PublishError("Confirmez l’envoi TikTok dans la fenêtre de publication.")
     video = storage.local_path(post.video_url or "")
     if not video:
         raise PublishError("TikTok publie une vidéo. Générez-la dans l’onglet Médias.")
-    try:
-        creator = social_accounts.query_tiktok_creator(token)
-    except Exception as exc:
-        detail = getattr(exc, "detail", None) or str(exc)
-        raise PublishError(str(detail)) from exc
-    if privacy not in (creator.get("privacy_level_options") or []):
-        raise PublishError("La visibilité TikTok choisie n’est plus proposée pour ce compte.")
+    inbox = social_accounts.tiktok_mode() == "inbox"
+    privacy = str(consent.get("privacy_level") or "")
+    creator: dict[str, Any] = {}
+    if not inbox:
+        if not privacy:
+            raise PublishError("Choisissez la visibilité TikTok dans la fenêtre de publication.")
+        try:
+            creator = social_accounts.query_tiktok_creator(token)
+        except Exception as exc:
+            detail = getattr(exc, "detail", None) or str(exc)
+            raise PublishError(str(detail)) from exc
+        if privacy not in (creator.get("privacy_level_options") or []):
+            raise PublishError("La visibilité TikTok choisie n’est plus proposée pour ce compte.")
     size = video.stat().st_size
+    init_url = (
+        "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
+        if inbox
+        else "https://open.tiktokapis.com/v2/post/publish/video/init/"
+    )
+    init_body_json: dict[str, Any] = {
+        "source_info": {
+            "source": "FILE_UPLOAD",
+            "video_size": size,
+            "chunk_size": size,
+            "total_chunk_count": 1,
+        },
+    }
+    if not inbox:
+        init_body_json["post_info"] = {
+            "title": _caption(post)[:2200],
+            "privacy_level": privacy,
+            "disable_comment": (not consent.get("allow_comment")) or bool(creator.get("comment_disabled")),
+            "disable_duet": (not consent.get("allow_duet")) or bool(creator.get("duet_disabled")),
+            "disable_stitch": (not consent.get("allow_stitch")) or bool(creator.get("stitch_disabled")),
+        }
     with httpx.Client(timeout=120) as client:
         init = client.post(
-            "https://open.tiktokapis.com/v2/post/publish/video/init/",
+            init_url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"},
-            json={
-                "post_info": {
-                    "title": _caption(post)[:2200],
-                    "privacy_level": privacy,
-                    "disable_comment": (not consent.get("allow_comment")) or bool(creator.get("comment_disabled")),
-                    "disable_duet": (not consent.get("allow_duet")) or bool(creator.get("duet_disabled")),
-                    "disable_stitch": (not consent.get("allow_stitch")) or bool(creator.get("stitch_disabled")),
-                },
-                "source_info": {
-                    "source": "FILE_UPLOAD",
-                    "video_size": size,
-                    "chunk_size": size,
-                    "total_chunk_count": 1,
-                },
-            },
+            json=init_body_json,
         )
         init_body = init.json() if init.content else {}
         init_error = _tiktok_error(init_body)
@@ -423,10 +435,15 @@ def publish_tiktok(post: SocialPost, target: DeliveryTarget) -> dict[str, str]:
             data = body.get("data") or {}
             status = str(data.get("status") or "")
             fail_reason = str(data.get("fail_reason") or "")
-            if status in {"PUBLISH_COMPLETE", "FAILED"}:
+            done = {"PUBLISH_COMPLETE", "FAILED"}
+            if inbox:
+                done.add("SEND_TO_USER_INBOX")
+            if status in done:
                 break
         if status == "FAILED":
             raise PublishError("TikTok a refusé la vidéo" + (f" : {fail_reason}" if fail_reason else "."))
+        if inbox and status == "SEND_TO_USER_INBOX":
+            return {"external_id": publish_id, "external_url": ""}
         if status != "PUBLISH_COMPLETE":
             raise PublishError("TikTok a reçu la vidéo, le traitement n’est pas terminé. Réessayez dans un instant.")
         return {"external_id": publish_id, "external_url": ""}

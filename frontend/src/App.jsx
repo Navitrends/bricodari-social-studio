@@ -1346,6 +1346,7 @@ function ScheduleModal({
   const [allowComment, setAllowComment] = useState(false);
   const [allowDuet, setAllowDuet] = useState(false);
   const [allowStitch, setAllowStitch] = useState(false);
+  const [inboxConfirmed, setInboxConfirmed] = useState(false);
   const tiktokNeeded = !saveOnly && nets.includes("tiktok");
 
   useEffect(() => {
@@ -1362,6 +1363,7 @@ function ScheduleModal({
     setAllowComment(false);
     setAllowDuet(false);
     setAllowStitch(false);
+    setInboxConfirmed(false);
     api("/accounts/social/tiktok/creator")
       .then((info) => {
         if (!cancelled) setCreator(info);
@@ -1376,7 +1378,8 @@ function ScheduleModal({
 
   const fit = formatFitHint(format, places);
   const summary = placementsSummary(places);
-  const tiktokReady = !tiktokNeeded || Boolean(creator && privacy && !creatorError);
+  const inboxMode = creator?.mode === "inbox";
+  const tiktokReady = !tiktokNeeded || Boolean(creator && !creatorError && (inboxMode ? inboxConfirmed : privacy));
   const canSubmit = nets.length > 0 && summary.length > 0 && tiktokReady && (saveOnly || mode === "now" || Boolean(value));
 
   return (
@@ -1494,43 +1497,60 @@ function ScheduleModal({
             {creator ? (
               <>
                 <p>La vidéo sera envoyée sur <strong>{creator.nickname}</strong>.</p>
-                <div className="field">
-                  <label>Visibilité</label>
-                  <select value={privacy} onChange={(e) => setPrivacy(e.target.value)} disabled={busy}>
-                    <option value="">Choisir la visibilité</option>
-                    {(creator.privacy_level_options || []).map((level) => (
-                      <option key={level} value={level}>{privacyLabel(level)}</option>
-                    ))}
-                  </select>
-                </div>
-                <label className="tiktok-check">
-                  <input
-                    type="checkbox"
-                    checked={allowComment}
-                    disabled={busy || creator.comment_disabled}
-                    onChange={(e) => setAllowComment(e.target.checked)}
-                  />
-                  Autoriser les commentaires
-                </label>
-                <label className="tiktok-check">
-                  <input
-                    type="checkbox"
-                    checked={allowDuet}
-                    disabled={busy || creator.duet_disabled}
-                    onChange={(e) => setAllowDuet(e.target.checked)}
-                  />
-                  Autoriser le duo
-                </label>
-                <label className="tiktok-check">
-                  <input
-                    type="checkbox"
-                    checked={allowStitch}
-                    disabled={busy || creator.stitch_disabled}
-                    onChange={(e) => setAllowStitch(e.target.checked)}
-                  />
-                  Autoriser le collage
-                </label>
-                <p className="field-hint">Tant que l’application n’est pas auditée, le compte TikTok doit être privé et la vidéo reste visible par ce compte seulement.</p>
+                {inboxMode ? (
+                  <>
+                    <p className="field-hint">TikTok recevra la vidéo dans la boîte de réception du compte. La publication se termine ensuite dans l’application TikTok.</p>
+                    <label className="tiktok-check">
+                      <input
+                        type="checkbox"
+                        checked={inboxConfirmed}
+                        disabled={busy}
+                        onChange={(e) => setInboxConfirmed(e.target.checked)}
+                      />
+                      J’envoie cette vidéo vers le compte TikTok affiché
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <div className="field">
+                      <label>Visibilité</label>
+                      <select value={privacy} onChange={(e) => setPrivacy(e.target.value)} disabled={busy}>
+                        <option value="">Choisir la visibilité</option>
+                        {(creator.privacy_level_options || []).map((level) => (
+                          <option key={level} value={level}>{privacyLabel(level)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="tiktok-check">
+                      <input
+                        type="checkbox"
+                        checked={allowComment}
+                        disabled={busy || creator.comment_disabled}
+                        onChange={(e) => setAllowComment(e.target.checked)}
+                      />
+                      Autoriser les commentaires
+                    </label>
+                    <label className="tiktok-check">
+                      <input
+                        type="checkbox"
+                        checked={allowDuet}
+                        disabled={busy || creator.duet_disabled}
+                        onChange={(e) => setAllowDuet(e.target.checked)}
+                      />
+                      Autoriser le duo
+                    </label>
+                    <label className="tiktok-check">
+                      <input
+                        type="checkbox"
+                        checked={allowStitch}
+                        disabled={busy || creator.stitch_disabled}
+                        onChange={(e) => setAllowStitch(e.target.checked)}
+                      />
+                      Autoriser le collage
+                    </label>
+                    <p className="field-hint">Tant que l’application n’est pas auditée, le compte TikTok doit être privé et la vidéo reste visible par ce compte seulement.</p>
+                  </>
+                )}
               </>
             ) : null}
           </div>
@@ -5038,7 +5058,7 @@ function SettingsView() {
               secretKey: "tiktok_client_secret",
               idLabel: "Client Key",
               configured: Boolean(social?.tiktok?.app_ready || data.tiktok?.configured),
-              note: "En brouillon, ajoutez le compte TikTok comme utilisateur Sandbox. Le compte doit être privé jusqu’à l’audit.",
+              note: "En sandbox, connectez un compte cible. La vidéo part dans la boîte de réception TikTok, puis se termine dans l’application.",
             },
           ].map((net) => {
             const st = social?.[net.id] || {};
