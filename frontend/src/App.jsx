@@ -1258,6 +1258,15 @@ function placementsSummary(placements) {
   return parts;
 }
 
+function privacyLabel(level) {
+  return {
+    PUBLIC_TO_EVERYONE: "Tout le monde",
+    MUTUAL_FOLLOW_FRIENDS: "Amis",
+    FOLLOWER_OF_CREATOR: "Abonnés",
+    SELF_ONLY: "Moi uniquement",
+  }[level] || level;
+}
+
 function formatFitHint(format, placements) {
   const needsStory = Object.values(placements || {}).some((l) => (l || []).includes("story") || (l || []).includes("reel"));
   const isVertical = format === "story" || format === "reel";
@@ -1331,9 +1340,44 @@ function ScheduleModal({
     });
   }
 
+  const [creator, setCreator] = useState(null);
+  const [creatorError, setCreatorError] = useState("");
+  const [privacy, setPrivacy] = useState("");
+  const [allowComment, setAllowComment] = useState(false);
+  const [allowDuet, setAllowDuet] = useState(false);
+  const [allowStitch, setAllowStitch] = useState(false);
+  const tiktokNeeded = !saveOnly && nets.includes("tiktok");
+
+  useEffect(() => {
+    if (!tiktokNeeded) {
+      setCreator(null);
+      setCreatorError("");
+      setPrivacy("");
+      return undefined;
+    }
+    let cancelled = false;
+    setCreator(null);
+    setCreatorError("");
+    setPrivacy("");
+    setAllowComment(false);
+    setAllowDuet(false);
+    setAllowStitch(false);
+    api("/accounts/social/tiktok/creator")
+      .then((info) => {
+        if (!cancelled) setCreator(info);
+      })
+      .catch((err) => {
+        if (!cancelled) setCreatorError(err.message || "Compte TikTok indisponible");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tiktokNeeded]);
+
   const fit = formatFitHint(format, places);
   const summary = placementsSummary(places);
-  const canSubmit = nets.length > 0 && summary.length > 0 && (saveOnly || mode === "now" || Boolean(value));
+  const tiktokReady = !tiktokNeeded || Boolean(creator && privacy && !creatorError);
+  const canSubmit = nets.length > 0 && summary.length > 0 && tiktokReady && (saveOnly || mode === "now" || Boolean(value));
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -1442,6 +1486,56 @@ function ScheduleModal({
           </div>
         ) : null}
 
+        {tiktokNeeded ? (
+          <div className="tiktok-consent">
+            <strong>Envoi TikTok</strong>
+            {creatorError ? <p className="field-hint warn">{creatorError}</p> : null}
+            {!creator && !creatorError ? <p className="field-hint">Lecture du compte TikTok…</p> : null}
+            {creator ? (
+              <>
+                <p>La vidéo sera envoyée sur <strong>{creator.nickname}</strong>.</p>
+                <div className="field">
+                  <label>Visibilité</label>
+                  <select value={privacy} onChange={(e) => setPrivacy(e.target.value)} disabled={busy}>
+                    <option value="">Choisir la visibilité</option>
+                    {(creator.privacy_level_options || []).map((level) => (
+                      <option key={level} value={level}>{privacyLabel(level)}</option>
+                    ))}
+                  </select>
+                </div>
+                <label className="tiktok-check">
+                  <input
+                    type="checkbox"
+                    checked={allowComment}
+                    disabled={busy || creator.comment_disabled}
+                    onChange={(e) => setAllowComment(e.target.checked)}
+                  />
+                  Autoriser les commentaires
+                </label>
+                <label className="tiktok-check">
+                  <input
+                    type="checkbox"
+                    checked={allowDuet}
+                    disabled={busy || creator.duet_disabled}
+                    onChange={(e) => setAllowDuet(e.target.checked)}
+                  />
+                  Autoriser le duo
+                </label>
+                <label className="tiktok-check">
+                  <input
+                    type="checkbox"
+                    checked={allowStitch}
+                    disabled={busy || creator.stitch_disabled}
+                    onChange={(e) => setAllowStitch(e.target.checked)}
+                  />
+                  Autoriser le collage
+                </label>
+                <p className="field-hint">Tant que l’application n’est pas auditée, le compte TikTok doit être privé et la vidéo reste visible par ce compte seulement.</p>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="publish-recap">
           <strong>Récapitulatif</strong>
           <ul>
@@ -1472,6 +1566,15 @@ function ScheduleModal({
                 scheduled_at: !saveOnly && mode === "schedule" ? new Date(value).toISOString() : null,
                 networks: nets,
                 placements: finalPlaces,
+                tiktok: tiktokNeeded
+                  ? {
+                      privacy_level: privacy,
+                      allow_comment: allowComment,
+                      allow_duet: allowDuet,
+                      allow_stitch: allowStitch,
+                      confirmed: true,
+                    }
+                  : null,
               });
             }}
           >
@@ -2188,15 +2291,22 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
           dateOnly
           existingPosts={posts.filter((p) => p.id !== post.id && (p.scheduled_at || p.published_at))}
           onClose={() => { setScheduleOpen(false); setApproveThenDate(false); }}
-          onConfirm={async ({ mode, scheduled_at, networks, placements }) => {
+          onConfirm={async ({ mode, scheduled_at, networks, placements, tiktok }) => {
             if (!networks?.length) {
               setError("Choisissez au moins un réseau");
               return;
+            }
+            if (tiktok) {
+              await api(`/accounts/social/tiktok/consent/${post.id}`, {
+                method: "POST",
+                body: JSON.stringify(tiktok),
+              });
             }
             const saved = await saveNetworks(networks, placements);
             if (!saved) return;
             const when = mode === "now" ? new Date().toISOString() : scheduled_at;
             const shouldApprove = approveThenDate || ["in_review", "draft", "rejected"].includes(post.status);
+            const tiktokPart = tiktok ? { tiktok } : {};
             setBusy(true);
             setError("");
             try {
@@ -2204,7 +2314,7 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
               if (shouldApprove) {
                 updated = await api(`/posts/${post.id}/transition`, {
                   method: "POST",
-                  body: JSON.stringify({ action: "approve", scheduled_at: when }),
+                  body: JSON.stringify({ action: "approve", scheduled_at: when, ...tiktokPart }),
                 });
               }
               if (updated.status === "approved" || (!shouldApprove && post.status === "approved")) {
@@ -2212,15 +2322,15 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
                   method: "POST",
                   body: JSON.stringify(
                     mode === "now"
-                      ? { action: "publish" }
-                      : { action: "schedule", scheduled_at: when }
+                      ? { action: "publish", ...tiktokPart }
+                      : { action: "schedule", scheduled_at: when, ...tiktokPart }
                   ),
                 });
               } else if (!shouldApprove && post.status === "scheduled") {
                 if (mode === "now") {
                   updated = await api(`/posts/${post.id}/transition`, {
                     method: "POST",
-                    body: JSON.stringify({ action: "publish" }),
+                    body: JSON.stringify({ action: "publish", ...tiktokPart }),
                   });
                 } else {
                   updated = await api(`/posts/${post.id}`, {
@@ -4085,7 +4195,7 @@ function CalendarView({ posts, onOpen, onRefresh }) {
     setPending({ post, day });
   }
 
-  async function confirmSchedule({ mode, scheduled_at, networks, placements }) {
+  async function confirmSchedule({ mode, scheduled_at, networks, placements, tiktok }) {
     if (!pending?.post) return;
     const nets = networks?.length ? networks : postNetworks(pending.post);
     if (!nets.length) {
@@ -4096,6 +4206,12 @@ function CalendarView({ posts, onOpen, onRefresh }) {
     setError("");
     try {
       const post = pending.post;
+      if (tiktok) {
+        await api(`/accounts/social/tiktok/consent/${post.id}`, {
+          method: "POST",
+          body: JSON.stringify(tiktok),
+        });
+      }
       await api(`/posts/${post.id}`, {
         method: "PATCH",
         body: JSON.stringify({
@@ -4105,22 +4221,23 @@ function CalendarView({ posts, onOpen, onRefresh }) {
           ...(mode === "schedule" && post.status !== "approved" ? { scheduled_at } : {}),
         }),
       });
+      const tiktokPart = tiktok ? { tiktok } : {};
       if (mode === "now") {
         if (post.status === "approved") {
           await api(`/posts/${post.id}/transition`, {
             method: "POST",
-            body: JSON.stringify({ action: "publish" }),
+            body: JSON.stringify({ action: "publish", ...tiktokPart }),
           });
         } else if (post.status === "scheduled") {
           await api(`/posts/${post.id}/transition`, {
             method: "POST",
-            body: JSON.stringify({ action: "publish" }),
+            body: JSON.stringify({ action: "publish", ...tiktokPart }),
           });
         }
       } else if (post.status === "approved") {
         await api(`/posts/${post.id}/transition`, {
           method: "POST",
-          body: JSON.stringify({ action: "schedule", scheduled_at }),
+          body: JSON.stringify({ action: "schedule", scheduled_at, ...tiktokPart }),
         });
       } else {
         await api(`/posts/${post.id}`, {
@@ -4419,8 +4536,8 @@ function SettingsView() {
     }
   }
 
-  async function connectSocial(network) {
-    setBusySection(network);
+  async function connectSocial(busyKey, network = busyKey) {
+    setBusySection(busyKey);
     setError("");
     try {
       const d = await api(`/accounts/social/${network}/start`, { method: "POST", body: "{}" });
@@ -4496,6 +4613,11 @@ function SettingsView() {
         body: "{}",
       });
       setTests((t) => ({ ...t, [section]: result }));
+      try {
+        setSocial(await api("/accounts/social"));
+      } catch {
+        /* la liaison se relit au prochain chargement */
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -4798,6 +4920,7 @@ function SettingsView() {
               {busySection === "tiktok" ? "Test…" : "Enregistrer et tester"}
             </button>
           </div>
+          <p className="field-hint">La connexion du compte se fait plus bas, avec Connecter le compte. Le jeton manuel reste un secours.</p>
         </div>
       </div>
 
@@ -4905,6 +5028,18 @@ function SettingsView() {
               configured: data.reddit?.configured,
               note: "Publication automatique soumise à l’accord commercial de Reddit.",
             },
+            {
+              id: "tiktok",
+              title: "TikTok",
+              role: "Vidéos · compte officiel",
+              portal: "developers.tiktok.com",
+              targetLabel: "Compte TikTok",
+              idKey: "tiktok_client_key",
+              secretKey: "tiktok_client_secret",
+              idLabel: "Client Key",
+              configured: Boolean(social?.tiktok?.app_ready || data.tiktok?.configured),
+              note: "En brouillon, ajoutez le compte TikTok comme utilisateur Sandbox. Le compte doit être privé jusqu’à l’audit.",
+            },
           ].map((net) => {
             const st = social?.[net.id] || {};
             const step = st.connected ? 3 : net.configured ? 2 : 1;
@@ -4960,10 +5095,10 @@ function SettingsView() {
                   <button
                     className="btn"
                     type="button"
-                    disabled={busySection === net.id}
+                    disabled={busySection === `link-${net.id}`}
                     onClick={() => saveSocialApp(net.id, [net.idKey, net.secretKey, "public_base_url", "frontend_base_url"], [net.secretKey])}
                   >
-                    {busySection === net.id ? "…" : "Enregistrer l’application"}
+                    {busySection === `link-${net.id}` ? "…" : "Enregistrer l’application"}
                   </button>
                 </div>
 
@@ -4973,17 +5108,17 @@ function SettingsView() {
                     <button
                       className="btn btn-primary"
                       type="button"
-                      disabled={busySection === net.id || !net.configured}
-                      onClick={() => connectSocial(net.id)}
+                      disabled={busySection === `link-${net.id}` || !net.configured}
+                      onClick={() => connectSocial(`link-${net.id}`, net.id)}
                     >
                       {st.connected ? "Reconnecter" : "Connecter le compte"}
                     </button>
                     {st.connected ? (
                       <>
-                        <button className="btn" type="button" disabled={busySection === net.id} onClick={() => refreshSocial(net.id)}>
+                        <button className="btn" type="button" disabled={busySection === `link-${net.id}`} onClick={() => refreshSocial(net.id)}>
                           Actualiser
                         </button>
-                        <button className="btn" type="button" disabled={busySection === net.id} onClick={() => disconnectSocial(net.id)}>
+                        <button className="btn" type="button" disabled={busySection === `link-${net.id}`} onClick={() => disconnectSocial(net.id)}>
                           Déconnecter
                         </button>
                       </>

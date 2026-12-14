@@ -8,7 +8,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from app.core.config import get_settings
-from app.core.deps import require_admin
+from app.core.deps import require_admin, require_editor
 from app.core.security import ALGORITHM
 from app.models.entities import User
 from app.services import social_accounts as social
@@ -55,16 +55,42 @@ def start_social(network: str, user: Annotated[User, Depends(require_admin)]):
     return {"url": social.authorize_url(network, state), "redirect_uri": social.redirect_uri(network)}
 
 
+@router.get("/social/{network}/creator")
+async def social_creator(network: str, _: Annotated[User, Depends(require_editor)]):
+    if network != "tiktok":
+        raise HTTPException(status_code=400, detail="Infos créateur disponibles pour TikTok")
+    return await social.tiktok_creator()
+
+
+class TikTokConsentIn(BaseModel):
+    privacy_level: str = ""
+    allow_comment: bool = False
+    allow_duet: bool = False
+    allow_stitch: bool = False
+    confirmed: bool = False
+
+
+@router.post("/social/tiktok/consent/{post_id}")
+def save_tiktok_consent(
+    post_id: int,
+    payload: TikTokConsentIn,
+    _: Annotated[User, Depends(require_editor)],
+):
+    return social.store_tiktok_consent(post_id, payload.model_dump())
+
+
 @router.get("/social/{network}/callback")
 async def social_callback(
     network: str,
     code: str = Query(default=""),
     state: str = Query(default=""),
     error: str = Query(default=""),
+    error_description: str = Query(default=""),
 ):
     dest = social.frontend_base()
     if error:
-        return RedirectResponse(f"{dest}/?social={quote(network)}&ok=0&reason={quote(error)}")
+        reason = error_description or error
+        return RedirectResponse(f"{dest}/?social={quote(network)}&ok=0&reason={quote(reason)}")
     if not code or not _read_state(state, network):
         return RedirectResponse(f"{dest}/?social={quote(network)}&ok=0&reason=etat_invalide")
     try:

@@ -337,29 +337,45 @@ def publish_reddit(post: SocialPost, target: DeliveryTarget) -> dict[str, str]:
         return {"external_id": str(data.get("id") or ""), "external_url": str(data.get("url") or "")}
 
 
+def _tiktok_error(payload: dict[str, Any]) -> str:
+    err = payload.get("error") or {}
+    if isinstance(err, dict):
+        code = str(err.get("code") or "")
+        if code and code != "ok":
+            return str(err.get("message") or code)
+    return ""
+
+
 def publish_tiktok(post: SocialPost, target: DeliveryTarget) -> dict[str, str]:
-    settings = get_settings()
-    token = (getattr(settings, "tiktok_access_token", "") or "").strip()
+    token = social_accounts.ensure_tiktok_token()
     if not token:
-        raise PublishError(
-            "TikTok demande le jeton du compte, pas seulement la clé application. "
-            "Collez ce jeton dans Réglages."
-        )
+        raise PublishError("Connectez le compte TikTok dans Réglages avant de publier.")
+    consent = social_accounts.tiktok_consent(post.id)
+    privacy = str(consent.get("privacy_level") or "")
+    if not privacy:
+        raise PublishError("Choisissez la visibilité TikTok dans la fenêtre de publication.")
     video = storage.local_path(post.video_url or "")
     if not video:
         raise PublishError("TikTok publie une vidéo. Générez-la dans l’onglet Médias.")
+    try:
+        creator = social_accounts.query_tiktok_creator(token)
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        raise PublishError(str(detail)) from exc
+    if privacy not in (creator.get("privacy_level_options") or []):
+        raise PublishError("La visibilité TikTok choisie n’est plus proposée pour ce compte.")
     size = video.stat().st_size
     with httpx.Client(timeout=120) as client:
         init = client.post(
             "https://open.tiktokapis.com/v2/post/publish/video/init/",
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"},
             json={
                 "post_info": {
-                    "title": _caption(post)[:150],
-                    "privacy_level": "PUBLIC_TO_EVERYONE",
-                    "disable_duet": False,
-                    "disable_comment": False,
-                    "disable_stitch": False,
+                    "title": _caption(post)[:2200],
+                    "privacy_level": privacy,
+                    "disable_comment": (not consent.get("allow_comment")) or bool(creator.get("comment_disabled")),
+                    "disable_duet": (not consent.get("allow_duet")) or bool(creator.get("duet_disabled")),
+                    "disable_stitch": (not consent.get("allow_stitch")) or bool(creator.get("stitch_disabled")),
                 },
                 "source_info": {
                     "source": "FILE_UPLOAD",
@@ -369,9 +385,13 @@ def publish_tiktok(post: SocialPost, target: DeliveryTarget) -> dict[str, str]:
                 },
             },
         )
-        if init.status_code >= 400:
+        init_body = init.json() if init.content else {}
+        init_error = _tiktok_error(init_body)
+        if init.status_code >= 400 or init_error:
+            if init_error:
+                raise PublishError("TikTok : " + init_error)
             _fail(init, "TikTok")
-        info = (init.json() or {}).get("data") or {}
+        info = init_body.get("data") or {}
         upload_url = info.get("upload_url") or ""
         publish_id = str(info.get("publish_id") or "")
         if not upload_url:
@@ -387,6 +407,28 @@ def publish_tiktok(post: SocialPost, target: DeliveryTarget) -> dict[str, str]:
         )
         if sent.status_code >= 400:
             raise PublishError("TikTok a refusé le fichier vidéo.")
+        status = ""
+        fail_reason = ""
+        for _ in range(8):
+            time.sleep(2)
+            fetched = client.post(
+                "https://open.tiktokapis.com/v2/post/publish/status/fetch/",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8"},
+                json={"publish_id": publish_id},
+            )
+            body = fetched.json() if fetched.content else {}
+            fetch_error = _tiktok_error(body)
+            if fetched.status_code >= 400 or fetch_error:
+                raise PublishError("TikTok : " + (fetch_error or "statut de publication illisible"))
+            data = body.get("data") or {}
+            status = str(data.get("status") or "")
+            fail_reason = str(data.get("fail_reason") or "")
+            if status in {"PUBLISH_COMPLETE", "FAILED"}:
+                break
+        if status == "FAILED":
+            raise PublishError("TikTok a refusé la vidéo" + (f" : {fail_reason}" if fail_reason else "."))
+        if status != "PUBLISH_COMPLETE":
+            raise PublishError("TikTok a reçu la vidéo, le traitement n’est pas terminé. Réessayez dans un instant.")
         return {"external_id": publish_id, "external_url": ""}
 
 

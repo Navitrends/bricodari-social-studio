@@ -11,7 +11,7 @@ from app.core.deps import get_current_user, require_editor
 from app.core import workflow
 from app.models.entities import DeliveryTarget, PostEvent, SocialPost, User
 from app.services import blog_copy, delivery as delivery_svc
-from app.services import storage, vision_check
+from app.services import social_accounts, storage, vision_check
 from app.services import video as video_svc
 
 router = APIRouter()
@@ -208,6 +208,14 @@ class PostUpdateIn(BaseModel):
         return _coerce_url_list(v)
 
 
+class TikTokConsentIn(BaseModel):
+    privacy_level: str = ""
+    allow_comment: bool = False
+    allow_duet: bool = False
+    allow_stitch: bool = False
+    confirmed: bool = False
+
+
 class TransitionIn(BaseModel):
     action: Literal[
         "submit",
@@ -221,6 +229,7 @@ class TransitionIn(BaseModel):
     message: str = ""
     scheduled_at: Optional[datetime] = None
     skip_review: bool = False
+    tiktok: Optional[TikTokConsentIn] = None
 
 
 class EventOut(BaseModel):
@@ -636,6 +645,12 @@ def transition_post(
 
     from_status = row.status
     when = naive_utc(payload.scheduled_at)
+    will_send = target in {"scheduled", "published"} or (action == "approve" and when is not None)
+    if will_send and "tiktok" in networks_list(row.network):
+        social_accounts.store_tiktok_consent(
+            row.id,
+            payload.tiktok.model_dump() if payload.tiktok else None,
+        )
     try:
         workflow.apply_side_effects(
             row,

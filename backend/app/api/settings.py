@@ -65,7 +65,7 @@ def _integrations_payload() -> dict:
             "token_masked": mask_secret(settings.meta_page_access_token),
         },
         "tiktok": {
-            "configured": bool(settings.tiktok_access_token),
+            "configured": bool(settings.tiktok_client_key and settings.tiktok_client_secret),
             "client_key_masked": mask_secret(settings.tiktok_client_key),
             "token_masked": mask_secret(settings.tiktok_access_token),
         },
@@ -234,11 +234,22 @@ def _test_meta() -> dict[str, Any]:
     return {"ok": False, "status": "skipped", "message": "Enregistré — test publication Meta à venir"}
 
 
-def _test_tiktok() -> dict[str, Any]:
+async def _test_tiktok() -> dict[str, Any]:
+    from app.services import social_accounts
+
     settings = get_settings()
-    if not settings.tiktok_client_key:
+    if not settings.tiktok_client_key or not settings.tiktok_client_secret:
         return {"ok": False, "status": "missing", "message": "Clés TikTok absentes"}
-    return {"ok": False, "status": "skipped", "message": "Enregistré — test publication TikTok à venir"}
+    row = social_accounts.account_row("tiktok")
+    if not row.get("access_token") and not settings.tiktok_access_token:
+        return {"ok": False, "status": "skipped", "message": "Application enregistrée — connectez le compte TikTok"}
+    try:
+        creator = await social_accounts.tiktok_creator()
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        return {"ok": False, "status": "error", "message": str(detail)[:180]}
+    name = creator.get("nickname") or row.get("account_name") or "TikTok"
+    return {"ok": True, "status": "ok", "message": f"Compte TikTok lu : {name}"}
 
 
 @router.post("/integrations/test")
@@ -248,7 +259,7 @@ async def test_integrations(_: Annotated[User, Depends(require_admin)]):
         "claude": await _test_claude(),
         "higgsfield": await _test_higgsfield(),
         "meta": _test_meta(),
-        "tiktok": _test_tiktok(),
+        "tiktok": await _test_tiktok(),
     }
     results["all_ok"] = bool(results["claude"]["ok"] and results["higgsfield"]["ok"])
     results["summary"] = (
@@ -279,5 +290,5 @@ async def test_one_integration(
     fn = mapping.get(provider)
     if not fn:
         return {"ok": False, "status": "error", "message": "Fournisseur inconnu"}
-    result = await fn() if provider in {"claude", "higgsfield"} else fn()
+    result = await fn() if provider in {"claude", "higgsfield", "tiktok"} else fn()
     return {"provider": provider, **result}

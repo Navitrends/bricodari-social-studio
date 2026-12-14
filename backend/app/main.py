@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import api_router
-from app.core.config import get_settings, resolve_frontend_dir
+from app.core.config import ROOT_DIR, get_settings, resolve_frontend_dir
 from app.core.database import init_db
 
 
@@ -53,6 +53,32 @@ app.add_middleware(
 app.include_router(api_router, prefix="/api")
 Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=settings.upload_dir), name="uploads")
+
+
+def _public_page(name: str) -> Path | None:
+    candidates = []
+    if _frontend is not None:
+        candidates.append(_frontend / name)
+    candidates.extend(
+        [
+            ROOT_DIR / "frontend" / "dist" / name,
+            ROOT_DIR / "frontend" / "public" / name,
+            ROOT_DIR / "frontend_dist" / name,
+        ]
+    )
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+@app.get("/conditions")
+@app.get("/conditions.html")
+def terms_page():
+    path = _public_page("conditions.html")
+    if path is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return FileResponse(path, media_type="text/html; charset=utf-8")
 
 
 @app.get("/api")

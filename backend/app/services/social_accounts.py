@@ -1,7 +1,7 @@
-"""Liaison OAuth des comptes Pinterest, Tumblr et Reddit.
+"""Liaison OAuth des comptes Pinterest, Tumblr, Reddit et TikTok.
 
 Les jetons restent sur le serveur (`data/social_accounts.json`).
-Le frontend ne reçoit que le nom du compte et les cibles (tableaux, blogs).
+Le frontend ne reçoit que le nom du compte et les cibles (tableaux, blogs, profil TikTok).
 """
 
 from __future__ import annotations
@@ -19,8 +19,16 @@ from fastapi import HTTPException
 from app.core.config import ROOT_DIR, get_settings
 
 STORE_PATH = ROOT_DIR / "data" / "social_accounts.json"
-OAUTH_NETWORKS = ("pinterest", "tumblr", "reddit")
+CONSENT_PATH = ROOT_DIR / "data" / "tiktok_posts.json"
+OAUTH_NETWORKS = ("pinterest", "tumblr", "reddit", "tiktok")
 USER_AGENT = "BricodariSocialStudio/0.1 (by u/bricodari)"
+TIKTOK_SCOPES = "user.info.basic,video.publish"
+TIKTOK_PRIVACY = (
+    "PUBLIC_TO_EVERYONE",
+    "MUTUAL_FOLLOW_FRIENDS",
+    "FOLLOWER_OF_CREATOR",
+    "SELF_ONLY",
+)
 
 
 def _read() -> dict[str, Any]:
@@ -59,6 +67,8 @@ def app_configured(network: str) -> bool:
         return bool(s.tumblr_consumer_key and s.tumblr_consumer_secret)
     if network == "reddit":
         return bool(s.reddit_client_id and s.reddit_client_secret)
+    if network == "tiktok":
+        return bool(s.tiktok_client_key and s.tiktok_client_secret)
     return False
 
 
@@ -146,6 +156,15 @@ def authorize_url(network: str, state: str) -> str:
             "scope": "identity submit read",
         }
         return "https://www.reddit.com/api/v1/authorize?" + urlencode(q)
+    if network == "tiktok":
+        q = {
+            "client_key": s.tiktok_client_key,
+            "scope": TIKTOK_SCOPES,
+            "response_type": "code",
+            "redirect_uri": redirect,
+            "state": state,
+        }
+        return "https://www.tiktok.com/v2/auth/authorize/?" + urlencode(q)
     raise HTTPException(status_code=400, detail="Réseau non pris en charge")
 
 
@@ -194,11 +213,25 @@ async def exchange_code(network: str, code: str) -> dict[str, Any]:
                     "redirect_uri": redirect,
                 },
             )
+        elif network == "tiktok":
+            resp = await client.post(
+                "https://open.tiktokapis.com/v2/oauth/token/",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                data={
+                    "client_key": s.tiktok_client_key,
+                    "client_secret": s.tiktok_client_secret,
+                    "code": code,
+                    "grant_type": "authorization_code",
+                    "redirect_uri": redirect,
+                },
+            )
         else:
             raise HTTPException(status_code=400, detail="Réseau non pris en charge")
-    if resp.status_code >= 400:
-        raise HTTPException(status_code=400, detail=f"Échange OAuth refusé ({resp.status_code})")
     body = resp.json() if resp.content else {}
+    if network == "tiktok":
+        _raise_tiktok_token_error(resp.status_code, body)
+    elif resp.status_code >= 400:
+        raise HTTPException(status_code=400, detail=f"Échange OAuth refusé ({resp.status_code})")
     token = body.get("access_token")
     if not token:
         raise HTTPException(status_code=400, detail="Jeton d’accès absent")
@@ -259,11 +292,24 @@ async def refresh_if_needed(network: str) -> dict[str, Any]:
                 },
                 data={"grant_type": "refresh_token", "refresh_token": refresh},
             )
+        elif network == "tiktok":
+            resp = await client.post(
+                "https://open.tiktokapis.com/v2/oauth/token/",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                data={
+                    "client_key": s.tiktok_client_key,
+                    "client_secret": s.tiktok_client_secret,
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                },
+            )
         else:
             return row
+    body = resp.json() if resp.content else {}
+    if network == "tiktok" and (resp.status_code >= 400 or body.get("error")):
+        return row
     if resp.status_code >= 400:
         return row
-    body = resp.json() if resp.content else {}
     if not body.get("access_token"):
         return row
     expires_in = int(body.get("expires_in") or 0)
@@ -356,6 +402,26 @@ async def load_profile(network: str, access_token: str) -> dict[str, Any]:
                 "targets": targets,
                 "default_target": targets[0]["id"],
             }
+        if network == "tiktok":
+            me = await client.get(
+                "https://open.tiktokapis.com/v2/user/info/",
+                headers={"Authorization": f"Bearer {access_token}"},
+                params={"fields": "open_id,display_name,avatar_url"},
+            )
+            info = me.json() if me.content else {}
+            err = info.get("error") or {}
+            if me.status_code >= 400 or (err.get("code") and err.get("code") != "ok"):
+                raise HTTPException(status_code=400, detail="Impossible de lire le compte TikTok")
+            user = (info.get("data") or {}).get("user") or {}
+            open_id = str(user.get("open_id") or "")
+            name = user.get("display_name") or "TikTok"
+            target_id = open_id or "tiktok"
+            return {
+                "account_id": open_id,
+                "account_name": name,
+                "targets": [{"id": target_id, "name": name}],
+                "default_target": target_id,
+            }
     raise HTTPException(status_code=400, detail="Réseau non pris en charge")
 
 
@@ -384,3 +450,140 @@ async def refresh_targets(network: str) -> dict[str, Any]:
         current = profile.get("default_target") or ""
     profile["default_target"] = current
     return save_account(network, profile)
+
+
+def _raise_tiktok_token_error(status_code: int, body: dict[str, Any]) -> None:
+    if status_code < 400 and not body.get("error"):
+        return
+    detail = str(body.get("error_description") or body.get("error") or f"Échange OAuth refusé ({status_code})")
+    raise HTTPException(status_code=400, detail=detail[:180])
+
+
+def _tiktok_api_error(payload: dict[str, Any]) -> str:
+    err = payload.get("error") or {}
+    if isinstance(err, dict):
+        code = str(err.get("code") or "")
+        if code and code != "ok":
+            return str(err.get("message") or code)
+    return ""
+
+
+def _token_due(row: dict[str, Any]) -> bool:
+    expires_at = row.get("expires_at") or ""
+    if not expires_at:
+        return False
+    try:
+        return datetime.fromisoformat(expires_at) <= datetime.now(timezone.utc) + timedelta(minutes=2)
+    except ValueError:
+        return False
+
+
+def ensure_tiktok_token() -> str:
+    """Jeton du compte connecté, renouvelé si besoin. Sinon le jeton manuel des réglages."""
+    row = account_row("tiktok")
+    token = str(row.get("access_token") or "").strip()
+    refresh = str(row.get("refresh_token") or "").strip()
+    if token and _token_due(row) and refresh:
+        settings = get_settings()
+        with httpx.Client(timeout=30) as client:
+            resp = client.post(
+                "https://open.tiktokapis.com/v2/oauth/token/",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                data={
+                    "client_key": settings.tiktok_client_key,
+                    "client_secret": settings.tiktok_client_secret,
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                },
+            )
+        body = resp.json() if resp.content else {}
+        if resp.status_code < 400 and body.get("access_token") and not body.get("error"):
+            expires_in = int(body.get("expires_in") or 0)
+            patch = {
+                "access_token": body["access_token"],
+                "refresh_token": body.get("refresh_token") or refresh,
+            }
+            if expires_in:
+                patch["expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).isoformat()
+            row = save_account("tiktok", patch)
+            token = str(row.get("access_token") or "").strip()
+    if token:
+        return token
+    return str(get_settings().tiktok_access_token or "").strip()
+
+
+def query_tiktok_creator(token: str) -> dict[str, Any]:
+    with httpx.Client(timeout=30) as client:
+        resp = client.post(
+            "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json; charset=UTF-8",
+            },
+        )
+    payload = resp.json() if resp.content else {}
+    message = _tiktok_api_error(payload)
+    if resp.status_code >= 400 or message:
+        raise HTTPException(status_code=400, detail=message or "TikTok n’a pas renvoyé les infos du compte")
+    data = payload.get("data") or {}
+    options = [str(item) for item in (data.get("privacy_level_options") or []) if str(item) in TIKTOK_PRIVACY]
+    return {
+        "nickname": data.get("creator_nickname") or data.get("creator_username") or account_row("tiktok").get("account_name") or "TikTok",
+        "username": data.get("creator_username") or "",
+        "privacy_level_options": options,
+        "comment_disabled": bool(data.get("comment_disabled")),
+        "duet_disabled": bool(data.get("duet_disabled")),
+        "stitch_disabled": bool(data.get("stitch_disabled")),
+        "max_video_post_duration_sec": int(data.get("max_video_post_duration_sec") or 0),
+    }
+
+
+async def tiktok_creator() -> dict[str, Any]:
+    row = await refresh_if_needed("tiktok")
+    token = str(row.get("access_token") or "").strip() or ensure_tiktok_token()
+    if not token:
+        raise HTTPException(status_code=400, detail="Connectez d’abord le compte TikTok")
+    return query_tiktok_creator(token)
+
+
+def _read_consent() -> dict[str, Any]:
+    if not CONSENT_PATH.exists():
+        return {}
+    try:
+        data = json.loads(CONSENT_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def tiktok_consent(post_id: int) -> dict[str, Any]:
+    row = _read_consent().get(str(post_id)) or {}
+    return row if isinstance(row, dict) else {}
+
+
+def store_tiktok_consent(post_id: int, consent: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(consent, dict) or not consent.get("confirmed"):
+        raise HTTPException(status_code=400, detail="Confirmez l’envoi vers le compte TikTok affiché")
+    privacy = str(consent.get("privacy_level") or "").strip()
+    if privacy not in TIKTOK_PRIVACY:
+        raise HTTPException(status_code=400, detail="Choisissez la visibilité TikTok")
+    token = ensure_tiktok_token()
+    if not token:
+        raise HTTPException(status_code=400, detail="Connectez d’abord le compte TikTok")
+    creator = query_tiktok_creator(token)
+    options = creator.get("privacy_level_options") or []
+    if privacy not in options:
+        raise HTTPException(status_code=400, detail="Cette visibilité n’est pas proposée pour ce compte TikTok")
+    saved = {
+        "privacy_level": privacy,
+        "allow_comment": bool(consent.get("allow_comment")) and not creator.get("comment_disabled"),
+        "allow_duet": bool(consent.get("allow_duet")) and not creator.get("duet_disabled"),
+        "allow_stitch": bool(consent.get("allow_stitch")) and not creator.get("stitch_disabled"),
+        "nickname": creator.get("nickname") or "",
+        "confirmed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    store = _read_consent()
+    store[str(post_id)] = saved
+    CONSENT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONSENT_PATH.write_text(json.dumps(store, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return saved

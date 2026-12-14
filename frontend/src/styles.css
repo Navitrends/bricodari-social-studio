@@ -3564,6 +3564,21 @@ table.posts tr.acc-off td:last-child { opacity: 1; }
   border-top: 4px solid var(--net, #94a3b8);
 }
 .link-card.is-on { background: linear-gradient(180deg, #f8fffb, #fff); }
+.tiktok-consent {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+}
+.tiktok-consent p { margin: 6px 0 10px; }
+.tiktok-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 14px;
+}
 .link-card-manual { border-top-color: #b45309; }
 .link-card-head {
   display: flex;
