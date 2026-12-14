@@ -24,6 +24,16 @@ ALLOWED_KEYS = {
     "meta_page_access_token",
     "tiktok_client_key",
     "tiktok_client_secret",
+    "tiktok_access_token",
+    "public_base_url",
+    "frontend_base_url",
+    "pinterest_app_id",
+    "pinterest_app_secret",
+    "tumblr_consumer_key",
+    "tumblr_consumer_secret",
+    "reddit_client_id",
+    "reddit_client_secret",
+    "quora_profile_url",
 }
 
 SECRET_KEYS = {
@@ -33,6 +43,10 @@ SECRET_KEYS = {
     "meta_app_secret",
     "meta_page_access_token",
     "tiktok_client_secret",
+    "tiktok_access_token",
+    "pinterest_app_secret",
+    "tumblr_consumer_secret",
+    "reddit_client_secret",
 }
 
 

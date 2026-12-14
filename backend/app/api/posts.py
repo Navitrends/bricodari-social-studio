@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,24 +10,31 @@ from app.core.database import get_db
 from app.core.deps import get_current_user, require_editor
 from app.core import workflow
 from app.models.entities import DeliveryTarget, PostEvent, SocialPost, User
-from app.services import delivery as delivery_svc
+from app.services import blog_copy, delivery as delivery_svc
 from app.services import storage, vision_check
+from app.services import video as video_svc
 
 router = APIRouter()
 
 Status = Literal["draft", "in_review", "approved", "scheduled", "published", "rejected"]
-Network = Literal["instagram", "facebook", "tiktok"]
+Network = Literal["instagram", "facebook", "tiktok", "pinterest", "tumblr", "reddit"]
 Format = Literal["feed", "story", "reel", "landscape"]
-ALLOWED_NETWORKS = ("instagram", "facebook", "tiktok")
+ALLOWED_NETWORKS = ("instagram", "facebook", "tiktok", "pinterest", "tumblr", "reddit")
 ALLOWED_PLACEMENTS = {
     "instagram": ("feed", "story", "reel"),
     "facebook": ("feed", "story", "reel"),
     "tiktok": ("video", "story"),
+    "pinterest": ("pin", "video"),
+    "tumblr": ("photo", "video", "link"),
+    "reddit": ("post",),
 }
 DEFAULT_PLACEMENT = {
     "instagram": "feed",
     "facebook": "feed",
     "tiktok": "video",
+    "pinterest": "pin",
+    "tumblr": "photo",
+    "reddit": "post",
 }
 
 
@@ -52,8 +59,14 @@ def normalize_placements(
             # reel IG/FB ; video TikTok
             if net == "tiktok" and p == "reel":
                 p = "video"
-            if net != "tiktok" and p == "video":
+            if net in {"instagram", "facebook"} and p == "video":
                 p = "reel"
+            if net == "pinterest" and p in {"feed", "story", "reel"}:
+                p = "pin" if p != "reel" else "video"
+            if net == "tumblr" and p in {"feed", "pin"}:
+                p = "photo"
+            if net == "reddit":
+                p = "post"
             if p in allowed and p not in chosen:
                 chosen.append(p)
         if not chosen:
@@ -124,6 +137,12 @@ class PostIn(BaseModel):
     price_ttc: bool = True
     stock_note: str = ""
     legal_mentions: str = ""
+    site_url: str = ""
+    blog_title: str = ""
+    blog_body: str = ""
+    blog_tags: str = ""
+    blog_community: str = ""
+    include_quora: bool = False
 
     @field_validator("image_url", mode="before")
     @classmethod
@@ -155,6 +174,12 @@ class PostUpdateIn(BaseModel):
     placements: Optional[dict[str, list[str]]] = None
     caption: Optional[str] = None
     hashtags: Optional[str] = None
+    blog_title: Optional[str] = None
+    blog_body: Optional[str] = None
+    blog_tags: Optional[str] = None
+    blog_community: Optional[str] = None
+    site_url: Optional[str] = None
+    include_quora: Optional[bool] = None
     image_prompt: Optional[str] = None
     image_url: Optional[str] = None
     image_urls: Optional[Union[list[Any], str]] = None
@@ -223,9 +248,19 @@ class PostOut(BaseModel):
     status: str
     caption: str
     hashtags: str
+    blog_title: str = ""
+    blog_body: str = ""
+    blog_tags: str = ""
+    blog_community: str = ""
+    site_url: str = ""
+    include_quora: bool = False
     image_prompt: str
     image_url: Optional[str]
     image_urls: list[str] = Field(default_factory=list)
+    video_url: Optional[str] = None
+    video_status: str = ""
+    video_prompt: str = ""
+    video_error: str = ""
     review_note: str = ""
     rejection_reason: Optional[str] = None
     submitted_at: Optional[datetime] = None
@@ -305,8 +340,49 @@ def _dump_image_urls(urls: Any) -> str:
     return json.dumps(clean, ensure_ascii=False)
 
 
+def naive_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def publish_due_now(db: Session, row: SocialPost, user: User) -> None:
+    """Si l’heure est déjà passée, envoie tout de suite et clôture si tous les réseaux ont réussi."""
+    when = naive_utc(row.scheduled_at)
+    if when and when > datetime.utcnow():
+        return
+    rows = delivery_svc.sync_targets_from_post(
+        db, row, status=delivery_svc.QUEUED, scheduled_at=row.scheduled_at or datetime.utcnow()
+    )
+    for target in rows:
+        if target.status == delivery_svc.CANCELLED:
+            continue
+        if target.status == delivery_svc.PUBLISHED:
+            continue
+        delivery_svc.attempt_publish_target(db, target)
+    active = [t for t in rows if t.status != delivery_svc.CANCELLED]
+    if active and all(t.status == delivery_svc.PUBLISHED for t in active):
+        row.status = "published"
+        row.published_at = datetime.utcnow()
+        row.updated_at = row.published_at
+        _log(
+            db,
+            row,
+            actor=user,
+            action="publish",
+            from_status="scheduled",
+            to_status="published",
+            message="Publication envoyée à l’heure choisie",
+        )
+
+
 def _out(row: SocialPost) -> PostOut:
     raw = {c.name: getattr(row, c.name) for c in SocialPost.__table__.columns}
+    for key in ("blog_title", "blog_body", "blog_tags", "blog_community", "site_url"):
+        raw[key] = raw.get(key) or ""
+    raw["include_quora"] = bool(raw.get("include_quora"))
     raw["image_urls"] = _parse_image_urls(raw.get("image_urls"), raw.get("image_url"))
     qc = raw.get("quality_check")
     try:
@@ -407,6 +483,12 @@ def create_post(
         status=initial,
         caption=payload.caption,
         hashtags=payload.hashtags,
+        site_url=(payload.site_url or "").strip() or "https://bricodari.tn",
+        blog_title=(payload.blog_title or "").strip(),
+        blog_body=(payload.blog_body or "").strip(),
+        blog_tags=(payload.blog_tags or "").strip(),
+        blog_community=(payload.blog_community or "").strip(),
+        include_quora=bool(payload.include_quora),
         image_prompt=payload.image_prompt,
         image_url=payload.image_url or ((payload.image_urls or [None])[0]),
         image_urls=_dump_image_urls(payload.image_urls or ([payload.image_url] if payload.image_url else [])),
@@ -496,9 +578,16 @@ def update_post(
         if urls and "image_url" not in data:
             row.image_url = urls[0]
     for key, value in data.items():
+        if key == "scheduled_at":
+            value = naive_utc(value)
         setattr(row, key, value)
     row.updated_at = datetime.utcnow()
     _log(db, row, actor=user, action="edit", from_status=row.status, to_status=row.status, message="Contenu modifié")
+    if row.status == "scheduled":
+        delivery_svc.sync_targets_from_post(
+            db, row, status=delivery_svc.QUEUED, scheduled_at=row.scheduled_at
+        )
+        publish_due_now(db, row, user)
     db.commit()
     db.refresh(row)
     return _out(row)
@@ -546,15 +635,25 @@ def transition_post(
             raise HTTPException(status_code=400, detail="Visuel obligatoire avant cette étape")
 
     from_status = row.status
+    when = naive_utc(payload.scheduled_at)
     try:
         workflow.apply_side_effects(
             row,
             target,
             user_id=user.id,
-            scheduled_at=payload.scheduled_at,
+            scheduled_at=when,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Une seule action : approuver et fixer la date. La file se crée ensuite toute seule.
+    if action == "approve" and when is not None:
+        try:
+            workflow.assert_transition("approved", "scheduled")
+            workflow.apply_side_effects(row, "scheduled", user_id=user.id, scheduled_at=when)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        target = "scheduled"
 
     if target == "rejected":
         row.rejection_reason = payload.message.strip()
@@ -571,7 +670,7 @@ def transition_post(
         action=action,
         from_status=from_status,
         to_status=target,
-        message=payload.message.strip(),
+        message=payload.message.strip() or ("Approuvé et programmé" if action == "approve" and when else ""),
     )
 
     # File de diffusion par réseau / emplacement
@@ -579,13 +678,22 @@ def transition_post(
         delivery_svc.sync_targets_from_post(
             db, row, status=delivery_svc.QUEUED, scheduled_at=row.scheduled_at
         )
+        publish_due_now(db, row, user)
     elif target == "published":
-        delivery_svc.sync_targets_from_post(
-            db, row, status=delivery_svc.QUEUED, scheduled_at=row.scheduled_at or datetime.utcnow()
-        )
-        for t in db.query(DeliveryTarget).filter(DeliveryTarget.post_id == row.id).all():
-            if t.status != delivery_svc.CANCELLED:
-                delivery_svc.attempt_publish_target(db, t)
+        row.scheduled_at = row.scheduled_at or datetime.utcnow()
+        publish_due_now(db, row, user)
+        if row.status != "published":
+            row.status = "scheduled"
+            row.published_at = None
+            _log(
+                db,
+                row,
+                actor=user,
+                action="publish",
+                from_status="published",
+                to_status="scheduled",
+                message="Envoi incomplet — voir le statut de chaque réseau",
+            )
 
     db.commit()
     db.refresh(row)
@@ -664,6 +772,12 @@ def duplicate_post(
         status="draft",
         caption=src.caption,
         hashtags=src.hashtags,
+        blog_title=src.blog_title or "",
+        blog_body=src.blog_body or "",
+        blog_tags=src.blog_tags or "",
+        blog_community=src.blog_community or "",
+        site_url=src.site_url or "",
+        include_quora=bool(src.include_quora),
         image_prompt=src.image_prompt,
         image_url=src.image_url,
         image_urls=src.image_urls,
@@ -709,6 +823,123 @@ async def check_post(
         to_status=row.status,
         message=f"Contrôle IA : {result.get('verdict')} — {result.get('summary', '')[:160]}",
     )
+    db.commit()
+    db.refresh(row)
+    return _out(row)
+
+
+@router.post("/{post_id}/blog", response_model=PostOut)
+async def generate_blog(
+    post_id: int,
+    user: Annotated[User, Depends(require_editor)],
+    db: Session = Depends(get_db),
+):
+    """Rédige le titre, le texte long, les tags et le lien site pour Tumblr / Reddit."""
+    row = db.query(SocialPost).filter(SocialPost.id == post_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Publication introuvable")
+    if row.status == "published":
+        raise HTTPException(status_code=400, detail="Une publication publiée n'est plus éditable")
+    data, source = await blog_copy.generate_blog_copy(row)
+    if source != "ai" and (row.blog_body or "").strip():
+        raise HTTPException(
+            status_code=502,
+            detail="La rédaction IA n'a pas abouti. Le texte actuel est conservé.",
+        )
+    row.blog_title = data.get("blog_title") or row.blog_title or ""
+    row.blog_body = data.get("blog_body") or row.blog_body or ""
+    row.blog_tags = data.get("blog_tags") or row.blog_tags or ""
+    if data.get("blog_community") and not (row.blog_community or "").strip():
+        row.blog_community = data["blog_community"]
+    row.site_url = data.get("site_url") or row.site_url or blog_copy.DEFAULT_SITE
+    row.updated_at = datetime.utcnow()
+    _log(db, row, actor=user, action="edit", from_status=row.status, to_status=row.status, message="Contenu blog généré")
+    db.commit()
+    db.refresh(row)
+    return _out(row)
+
+
+class VideoIn(BaseModel):
+    motion: str = "push_in"
+    prompt: str = ""
+    duration: int = 5
+
+
+@router.post("/{post_id}/video", response_model=PostOut)
+async def start_video(
+    post_id: int,
+    payload: VideoIn,
+    user: Annotated[User, Depends(require_editor)],
+    db: Session = Depends(get_db),
+):
+    """Lance l'animation de l'affiche en clip vertical (Reel / TikTok)."""
+    row = db.query(SocialPost).filter(SocialPost.id == post_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Publication introuvable")
+    if not row.image_url:
+        raise HTTPException(status_code=400, detail="Générez d'abord l'affiche avant de l'animer")
+    if row.video_status == "processing":
+        raise HTTPException(status_code=409, detail="Une vidéo est déjà en cours de génération")
+    prompt = video_svc.build_prompt(payload.motion, payload.prompt)
+    request_id = await video_svc.start(row.image_url, prompt, payload.duration)
+    row.video_status = "processing"
+    row.video_request_id = request_id
+    row.video_prompt = prompt
+    row.video_error = ""
+    _log(
+        db,
+        row,
+        actor=user,
+        action="video",
+        from_status=row.status,
+        to_status=row.status,
+        message=f"Vidéo lancée ({payload.duration}s · {payload.motion})",
+    )
+    db.commit()
+    db.refresh(row)
+    return _out(row)
+
+
+@router.get("/{post_id}/video", response_model=PostOut)
+async def video_status(
+    post_id: int,
+    _: Annotated[User, Depends(get_current_user)],
+    db: Session = Depends(get_db),
+):
+    """Rafraîchit le statut de la vidéo auprès de Higgsfield."""
+    row = db.query(SocialPost).filter(SocialPost.id == post_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Publication introuvable")
+    if row.video_status != "processing" or not row.video_request_id:
+        return _out(row)
+    result = await video_svc.check(row.video_request_id)
+    if result["status"] == "completed":
+        row.video_status = "completed"
+        row.video_url = result["url"]
+    elif result["status"] == "failed":
+        row.video_status = "failed"
+        row.video_error = result.get("error", "")
+    db.commit()
+    db.refresh(row)
+    return _out(row)
+
+
+@router.delete("/{post_id}/video", response_model=PostOut)
+def delete_video(
+    post_id: int,
+    _: Annotated[User, Depends(require_editor)],
+    db: Session = Depends(get_db),
+):
+    row = db.query(SocialPost).filter(SocialPost.id == post_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Publication introuvable")
+    path = storage.local_path(row.video_url or "")
+    if path:
+        path.unlink(missing_ok=True)
+    row.video_url = None
+    row.video_status = ""
+    row.video_request_id = ""
+    row.video_error = ""
     db.commit()
     db.refresh(row)
     return _out(row)

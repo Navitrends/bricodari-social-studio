@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     hf_api_key_id: str = ""
     hf_api_key_secret: str = ""
     hf_model_endpoint: str = "higgsfield-ai/soul/v2/standard"
+    hf_video_endpoint: str = "kling-video/v2.5-turbo/standard/image-to-video"
     hf_api_base: str = "https://api.higgsfield.ai"
 
     meta_app_id: str = ""
@@ -53,6 +54,19 @@ class Settings(BaseSettings):
     meta_page_access_token: str = ""
     tiktok_client_key: str = ""
     tiktok_client_secret: str = ""
+    tiktok_access_token: str = ""
+
+    # URL publique du studio (OAuth). Ex. http://127.0.0.1:8001 ou https://studio.exemple.tn
+    public_base_url: str = "http://127.0.0.1:8001"
+    frontend_base_url: str = ""
+
+    pinterest_app_id: str = ""
+    pinterest_app_secret: str = ""
+    tumblr_consumer_key: str = ""
+    tumblr_consumer_secret: str = ""
+    reddit_client_id: str = ""
+    reddit_client_secret: str = ""
+    quora_profile_url: str = ""
 
 
 @lru_cache

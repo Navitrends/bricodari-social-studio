@@ -33,19 +33,39 @@ def _db_path() -> Path:
     settings = get_settings()
     configured = getattr(settings, "catalog_db_path", "") or ""
     path = Path(configured) if configured else DEFAULT_PI_DB
+    if not path.is_absolute():
+        # Chemin relatif : toujours depuis la racine du projet, pas du dossier de lancement
+        path = ROOT_DIR / path
     return path
 
 
 def catalog_status() -> dict[str, Any]:
+    from app.services import catalog_sync
+
+    sync = catalog_sync.sync_state()
     path = _db_path()
     if not path.exists():
-        return {"ok": False, "path": str(path), "count": 0, "message": "Base catalogue introuvable"}
+        return {
+            "ok": False,
+            "path": str(path),
+            "count": 0,
+            "message": "Base catalogue introuvable",
+            **sync,
+        }
     try:
         with sqlite3.connect(str(path)) as conn:
-            count = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
-        return {"ok": True, "path": str(path), "count": int(count), "message": f"{count} produits"}
+            count = conn.execute(
+                "SELECT COUNT(*) FROM products WHERE coalesce(status, 'publish') != 'trash'"
+            ).fetchone()[0]
+        synced = sync.get("last_success_at") or ""
+        message = f"{count} produits"
+        if synced:
+            message += f" · mis à jour {synced}"
+        elif sync.get("last_error"):
+            message += f" · {sync['last_error']}"
+        return {"ok": True, "path": str(path), "count": int(count), "message": message, **sync}
     except Exception as exc:
-        return {"ok": False, "path": str(path), "count": 0, "message": str(exc)}
+        return {"ok": False, "path": str(path), "count": 0, "message": str(exc), **sync}
 
 
 def _clean_cat(raw: str) -> str:
@@ -121,6 +141,7 @@ def _row_out(row: sqlite3.Row, *, image_url: str = "") -> dict[str, Any]:
         "currency": row["currency"] or "TND",
         "permalink": row["permalink"] or "",
         "status": row["status"] or "",
+        "stock_status": row["stock_status"] if "stock_status" in row.keys() else "",
         "image_url": image_url or "",
         "label": _label(display, price, row["currency"] or "TND"),
     }
@@ -135,7 +156,7 @@ def search_products(q: str = "", limit: int = 20, category: str = "") -> list[di
     sql = """
         SELECT
             p.id, p.woo_id, p.parent_woo_id, p.sku, p.name, p.brand, p.category,
-            p.display_price, p.currency, p.permalink, p.status, p.is_variation,
+            p.display_price, p.currency, p.permalink, p.status, p.stock_status, p.is_variation,
             parent.name AS parent_name
         FROM products p
         LEFT JOIN products parent ON parent.woo_id = p.parent_woo_id
@@ -261,7 +282,7 @@ def get_product(product_id: int) -> dict[str, Any] | None:
             """
             SELECT
                 p.id, p.woo_id, p.parent_woo_id, p.sku, p.name, p.brand, p.category,
-                p.display_price, p.currency, p.permalink, p.status, p.is_variation,
+                p.display_price, p.currency, p.permalink, p.status, p.stock_status, p.is_variation,
                 parent.name AS parent_name
             FROM products p
             LEFT JOIN products parent ON parent.woo_id = p.parent_woo_id

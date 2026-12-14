@@ -26,6 +26,16 @@ class IntegrationsUpdateIn(BaseModel):
     meta_page_access_token: Optional[str] = Field(default=None)
     tiktok_client_key: Optional[str] = Field(default=None)
     tiktok_client_secret: Optional[str] = Field(default=None)
+    tiktok_access_token: Optional[str] = Field(default=None)
+    public_base_url: Optional[str] = Field(default=None)
+    frontend_base_url: Optional[str] = Field(default=None)
+    pinterest_app_id: Optional[str] = Field(default=None)
+    pinterest_app_secret: Optional[str] = Field(default=None)
+    tumblr_consumer_key: Optional[str] = Field(default=None)
+    tumblr_consumer_secret: Optional[str] = Field(default=None)
+    reddit_client_id: Optional[str] = Field(default=None)
+    reddit_client_secret: Optional[str] = Field(default=None)
+    quora_profile_url: Optional[str] = Field(default=None)
 
 
 def _integrations_payload() -> dict:
@@ -55,13 +65,33 @@ def _integrations_payload() -> dict:
             "token_masked": mask_secret(settings.meta_page_access_token),
         },
         "tiktok": {
-            "configured": bool(settings.tiktok_client_key and settings.tiktok_client_secret),
+            "configured": bool(settings.tiktok_access_token),
             "client_key_masked": mask_secret(settings.tiktok_client_key),
+            "token_masked": mask_secret(settings.tiktok_access_token),
+        },
+        "pinterest": {
+            "configured": bool(settings.pinterest_app_id and settings.pinterest_app_secret),
+            "app_id_masked": mask_secret(settings.pinterest_app_id),
+        },
+        "tumblr": {
+            "configured": bool(settings.tumblr_consumer_key and settings.tumblr_consumer_secret),
+            "app_id_masked": mask_secret(settings.tumblr_consumer_key),
+        },
+        "reddit": {
+            "configured": bool(settings.reddit_client_id and settings.reddit_client_secret),
+            "app_id_masked": mask_secret(settings.reddit_client_id),
+        },
+        "oauth": {
+            "public_base_url": settings.public_base_url,
+            "frontend_base_url": settings.frontend_base_url,
+        },
+        "quora": {
+            "profile_url": settings.quora_profile_url,
         },
         "brand": {
             "name": "Bricodari",
             "colors": {"navy": "#0f172a", "orange": "#c2410c"},
-            "networks": ["instagram", "facebook", "tiktok"],
+            "networks": ["instagram", "facebook", "tiktok", "pinterest", "tumblr", "reddit"],
         },
     }
 

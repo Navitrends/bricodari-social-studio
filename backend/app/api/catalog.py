@@ -2,9 +2,9 @@ from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, require_admin
 from app.models.entities import User
-from app.services import catalog
+from app.services import catalog, catalog_sync
 
 router = APIRouter()
 
@@ -12,6 +12,11 @@ router = APIRouter()
 @router.get("/status")
 def catalog_status(_: Annotated[User, Depends(get_current_user)]) -> dict[str, Any]:
     return catalog.catalog_status()
+
+
+@router.post("/sync")
+def catalog_sync_now(_: Annotated[User, Depends(require_admin)]) -> dict[str, Any]:
+    return catalog_sync.sync_from_site()
 
 
 @router.get("/categories")

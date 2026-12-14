@@ -16,6 +16,65 @@ PUBLISHING = "publishing"
 PUBLISHED = "published"
 FAILED = "failed"
 CANCELLED = "cancelled"
+MANUAL = "manual"
+
+# Réseaux qui reçoivent un texte long (titre + article / réponse) en plus de l'affiche
+BLOG_NETWORKS = {"tumblr", "reddit"}
+
+STATUS_FR = {
+    QUEUED: "En attente",
+    PUBLISHING: "En attente",
+    MANUAL: "En attente",
+    PUBLISHED: "Publié",
+    FAILED: "Échec",
+    CANCELLED: "Annulé",
+}
+
+_REASON_RULES = (
+    (("access token", "oauth", "session has expired", "invalid token", "error validating", "token is invalid"),
+     "Le jeton du réseau est expiré ou invalide. Vérifiez la liaison dans Réglages."),
+    (("permission", "not authorized", "insufficient", "scope"),
+     "Le compte n’a pas l’autorisation de publier sur ce réseau."),
+    (("rate limit", "too many", "429"),
+     "Le réseau a limité les envois. L’envoi sera retenté automatiquement."),
+    (("timeout", "timed out", "connection", "temporarily", "503", "502"),
+     "Le réseau n’a pas répondu. L’envoi sera retenté automatiquement."),
+    (("duplicate", "already posted"),
+     "Ce contenu semble déjà publié sur le réseau."),
+)
+
+
+def french_reason(text: str) -> str:
+    """Raison d’échec lisible, en français."""
+    raw = (text or "").strip()
+    if not raw:
+        return "L’envoi a échoué, sans détail renvoyé par le réseau."
+    low = raw.lower()
+    for keys, message in _REASON_RULES:
+        if any(key in low for key in keys):
+            return message
+    french_hint = any(
+        word in low
+        for word in (
+            "non ", "doit ", "choisissez", "indiquez", "visuel", "contenu",
+            "jeton", "compte ", "génér", "introuvable", "obligatoire",
+            "réglages", "réseau", "envoi", "instagram", "facebook", "tiktok",
+            "pinterest", "tumblr", "reddit", "meta ",
+        )
+    )
+    if french_hint:
+        return raw
+    return f"Le réseau a refusé l’envoi : {raw}"
+
+
+def blog_missing(post: SocialPost) -> list[str]:
+    """Champs du contenu blog encore vides (titre, texte, communauté pour Reddit)."""
+    missing: list[str] = []
+    if not (post.blog_title or "").strip():
+        missing.append("titre")
+    if not (post.blog_body or "").strip():
+        missing.append("texte long")
+    return missing
 
 
 def _placement_pairs(post: SocialPost) -> list[tuple[str, str]]:
@@ -47,7 +106,7 @@ def sync_targets_from_post(
     out: list[DeliveryTarget] = []
 
     for key in list(existing.keys()):
-        if key not in wanted and existing[key].status in {QUEUED, FAILED, PUBLISHING}:
+        if key not in wanted and existing[key].status in {QUEUED, FAILED, PUBLISHING, MANUAL}:
             existing[key].status = CANCELLED
             existing[key].updated_at = datetime.utcnow()
 
@@ -68,6 +127,7 @@ def sync_targets_from_post(
                 row.last_error = ""
             elif row.status in {QUEUED, FAILED} and status == QUEUED:
                 row.status = QUEUED
+                row.last_error = ""
             if status == QUEUED:
                 row.scheduled_at = when
             row.updated_at = datetime.utcnow()
@@ -114,51 +174,52 @@ def mark_targets(
 
 
 def attempt_publish_target(db: Session, target: DeliveryTarget) -> DeliveryTarget:
-    """
-    Tentative de publication d'une cible.
-    Tant que Meta/TikTok ne sont pas branchés : bascule en « published » (simulé)
-    sauf si le réseau n'a pas de token configuré → failed avec message clair.
-    """
-    from app.core.config import get_settings
+    """Envoie réellement la cible vers l’API du réseau, puis marque publié ou échec."""
+    from app.services.publishers import PublishError, publish
 
-    settings = get_settings()
     target.status = PUBLISHING
     target.attempts = (target.attempts or 0) + 1
     target.updated_at = datetime.utcnow()
     db.flush()
 
-    meta_ok = bool(settings.meta_page_access_token and settings.meta_app_id)
-    tiktok_ok = bool(settings.tiktok_client_key and settings.tiktok_client_secret)
+    post = db.query(SocialPost).filter(SocialPost.id == target.post_id).first()
+    if post is None:
+        target.status = FAILED
+        target.last_error = "Publication introuvable"
+        target.updated_at = datetime.utcnow()
+        return target
 
-    if target.network in {"instagram", "facebook"}:
-        if not meta_ok:
+    if target.network in BLOG_NETWORKS:
+        missing = blog_missing(post)
+        if missing:
             target.status = FAILED
             target.last_error = (
-                "Meta non connecté — configurez App ID + Page token dans Paramètres. "
-                "La file est prête ; la publication réelle sera branchée ensuite."
+                "Contenu blog incomplet : " + ", ".join(missing)
+                + " — à renseigner dans l’onglet Textes."
             )
             target.updated_at = datetime.utcnow()
             return target
-        # Branchement API réel à venir
+
+    try:
+        result = publish(post, target)
+    except PublishError as exc:
         target.status = FAILED
-        target.last_error = "Connecteur Meta en cours d’intégration — cible en échec pour retry ultérieur."
+        target.last_error = str(exc)
+        target.updated_at = datetime.utcnow()
+        return target
+    except Exception as exc:
+        target.status = FAILED
+        target.last_error = f"Échec d’envoi : {exc}"
         target.updated_at = datetime.utcnow()
         return target
 
-    if target.network == "tiktok":
-        if not tiktok_ok:
-            target.status = FAILED
-            target.last_error = "TikTok non connecté — renseignez les clés dans Paramètres."
-            target.updated_at = datetime.utcnow()
-            return target
-        target.status = FAILED
-        target.last_error = "Connecteur TikTok en cours d’intégration."
-        target.updated_at = datetime.utcnow()
-        return target
-
-    target.status = FAILED
-    target.last_error = f"Réseau inconnu : {target.network}"
-    target.updated_at = datetime.utcnow()
+    now = datetime.utcnow()
+    target.status = PUBLISHED
+    target.published_at = now
+    target.updated_at = now
+    target.last_error = ""
+    target.external_id = result.get("external_id") or ""
+    target.external_url = result.get("external_url") or ""
     return target
 
 
@@ -174,18 +235,26 @@ def retry_target(db: Session, target_id: int) -> DeliveryTarget:
 
 
 def deliveries_out(rows: list[DeliveryTarget]) -> list[dict]:
-    return [
-        {
-            "id": t.id,
-            "post_id": t.post_id,
-            "network": t.network,
-            "placement": t.placement,
-            "status": t.status,
-            "scheduled_at": t.scheduled_at.isoformat() + "Z" if t.scheduled_at else None,
-            "published_at": t.published_at.isoformat() + "Z" if t.published_at else None,
-            "attempts": t.attempts or 0,
-            "last_error": t.last_error or "",
-            "external_id": t.external_id or "",
-        }
-        for t in rows
-    ]
+    out = []
+    for t in rows:
+        url = getattr(t, "external_url", "") or ""
+        reason = french_reason(t.last_error) if t.status == FAILED else ""
+        out.append(
+            {
+                "id": t.id,
+                "post_id": t.post_id,
+                "network": t.network,
+                "placement": t.placement,
+                "status": t.status,
+                "status_label": STATUS_FR.get(t.status, "En attente"),
+                "scheduled_at": t.scheduled_at.isoformat() + "Z" if t.scheduled_at else None,
+                "published_at": t.published_at.isoformat() + "Z" if t.published_at else None,
+                "attempts": t.attempts or 0,
+                "last_error": reason or (t.last_error or ""),
+                "reason": reason,
+                "external_id": t.external_id or "",
+                "external_url": url,
+                "link_missing": t.status == PUBLISHED and not url,
+            }
+        )
+    return out

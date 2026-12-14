@@ -5,16 +5,22 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-ALLOWED_NETWORKS = ("instagram", "facebook", "tiktok")
+ALLOWED_NETWORKS = ("instagram", "facebook", "tiktok", "pinterest", "tumblr", "reddit")
 ALLOWED_PLACEMENTS = {
     "instagram": ("feed", "story", "reel"),
     "facebook": ("feed", "story", "reel"),
     "tiktok": ("video", "story"),
+    "pinterest": ("pin", "video"),
+    "tumblr": ("photo", "video", "link"),
+    "reddit": ("post",),
 }
 DEFAULT_PLACEMENT = {
     "instagram": "feed",
     "facebook": "feed",
     "tiktok": "video",
+    "pinterest": "pin",
+    "tumblr": "photo",
+    "reddit": "post",
 }
 
 
@@ -52,8 +58,14 @@ def normalize_placements(
             p = str(p).strip().lower()
             if net == "tiktok" and p == "reel":
                 p = "video"
-            if net != "tiktok" and p == "video":
+            if net in {"instagram", "facebook"} and p == "video":
                 p = "reel"
+            if net == "pinterest" and p in {"feed", "story", "reel"}:
+                p = "pin" if p != "reel" else "video"
+            if net == "tumblr" and p in {"feed", "pin"}:
+                p = "photo"
+            if net == "reddit":
+                p = "post"
             if p in allowed and p not in chosen:
                 chosen.append(p)
         if not chosen:

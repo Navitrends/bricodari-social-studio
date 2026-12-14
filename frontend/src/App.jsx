@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getToken, setToken } from "./api";
 import {
+  BlogPanel,
   BrandKitPanel,
   CarouselEditor,
   CommentsThread,
   DeliveryPanel,
+  DiffusionPlan,
+  groupDeliveriesByNetwork,
   ExportPackButton,
   LegalFields,
   PlacementPreview,
   QueueView,
   RemindersBell,
+  VideoPanel,
   NET_COLORS,
   networkLabelFr,
 } from "./studioPro";
@@ -67,6 +71,9 @@ const NETWORK_OPTIONS = [
   { id: "instagram", label: "Instagram" },
   { id: "facebook", label: "Facebook" },
   { id: "tiktok", label: "TikTok" },
+  { id: "pinterest", label: "Pinterest" },
+  { id: "tumblr", label: "Tumblr" },
+  { id: "reddit", label: "Reddit" },
 ];
 
 function postNetworks(post) {
@@ -92,7 +99,7 @@ function NetworkBadges({ post }) {
   );
 }
 
-/** Choix multi Instagram / Facebook / TikTok */
+/** Choix multi réseaux */
 function NetworkPicker({ value = [], onChange, disabled = false, size = "md" }) {
   const selected = value.length ? value : [];
   function toggle(id) {
@@ -172,20 +179,35 @@ function Icon({ name }) {
   }
 }
 
+const NAV_GROUPS = [
+  { id: "overview", label: "" },
+  { id: "make", label: "Créer" },
+  { id: "follow", label: "Suivre et publier" },
+  { id: "admin", label: "Administration" },
+];
+
 const NAV = [
-  { id: "home", label: "Tableau de bord", icon: "home" },
-  { id: "create", label: "Composer", icon: "plus", edit: true },
-  { id: "chat", label: "Créer", icon: "chat", edit: true },
-  { id: "pipeline", label: "Pipeline", icon: "pipeline" },
-  { id: "calendar", label: "Calendrier", icon: "calendar" },
-  { id: "posts", label: "Publications", icon: "posts" },
-  { id: "users", label: "Comptes", icon: "users", admin: true },
-  { id: "settings", label: "Paramètres", icon: "settings", admin: true },
+  { id: "home", group: "overview", label: "Tableau de bord", hint: "Vue d’ensemble et priorités", icon: "home" },
+  { id: "create", group: "make", label: "Composer", hint: "Produit, textes, visuel, relecture", icon: "plus", edit: true },
+  { id: "chat", group: "make", label: "Assistant IA", hint: "Créer par conversation", icon: "chat", edit: true },
+  { id: "pipeline", group: "follow", label: "Pipeline", hint: "Brouillon, validation, planifié", icon: "pipeline" },
+  { id: "calendar", group: "follow", label: "Calendrier", hint: "Dates de sortie", icon: "calendar" },
+  { id: "posts", group: "follow", label: "Publications", hint: "Toutes les affiches", icon: "posts" },
+  { id: "users", group: "admin", label: "Équipe", hint: "Utilisateurs et rôles", icon: "users", admin: true },
+  { id: "settings", group: "admin", label: "Réglages", hint: "IA, réseaux sociaux, liaisons", icon: "settings", admin: true },
   // Conservés mais masqués
   { id: "library", label: "Bibliothèque", icon: "library", hidden: true },
   { id: "queue", label: "File d’attente", icon: "pipeline", edit: true, hidden: true },
   { id: "batch", label: "Série", icon: "batch", edit: true, hidden: true },
   { id: "templates", label: "Mes modèles", icon: "templates", edit: true, hidden: true },
+];
+
+const DRAWER_TABS = [
+  { id: "content", label: "Textes", hint: "Légende sociale et contenu long Tumblr, Reddit." },
+  { id: "diffusion", label: "Diffusion", hint: "Réseaux, emplacements et état d’envoi." },
+  { id: "media", label: "Médias", hint: "Vidéo Reel / TikTok et carrousel." },
+  { id: "control", label: "Contrôle", hint: "Mentions légales et vérification du prix." },
+  { id: "team", label: "Équipe", hint: "Commentaires internes et historique." },
 ];
 
 function Login({ onSuccess }) {
@@ -291,6 +313,8 @@ function ProductPicker({ value, onChange, onPick, selected }) {
   const [active, setActive] = useState(0);
   const [categories, setCategories] = useState([]);
   const [category, setCategory] = useState("");
+  const [catalogInfo, setCatalogInfo] = useState(null);
+  const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
     setQ(value || "");
@@ -300,7 +324,33 @@ function ProductPicker({ value, onChange, onPick, selected }) {
     api("/catalog/categories?limit=80")
       .then((rows) => setCategories(rows || []))
       .catch(() => setCategories([]));
+    api("/catalog/status")
+      .then((row) => setCatalogInfo(row || null))
+      .catch(() => setCatalogInfo(null));
   }, []);
+
+  async function refreshCatalog() {
+    setSyncing(true);
+    try {
+      const row = await api("/catalog/sync", { method: "POST" });
+      setCatalogInfo(row || null);
+      const cats = await api("/catalog/categories?limit=80");
+      setCategories(cats || []);
+    } catch (err) {
+      setCatalogInfo((prev) => ({ ...(prev || {}), ok: false, message: err.message }));
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const syncLabel = (() => {
+    if (syncing || catalogInfo?.running) return "Mise à jour du catalogue…";
+    const raw = catalogInfo?.last_success_at;
+    if (!raw) return catalogInfo?.ok === false ? "Catalogue non synchronisé" : "Catalogue pas encore synchronisé depuis le site";
+    const when = new Date(raw);
+    if (Number.isNaN(when.getTime())) return "Catalogue synchronisé";
+    return `Catalogue mis à jour le ${when.toLocaleString("fr-FR")}`;
+  })();
 
   function loadCatalog(term, cat = category) {
     setLoading(true);
@@ -523,6 +573,11 @@ function ProductPicker({ value, onChange, onPick, selected }) {
             <span className={`picker-pill ${mode === "linked" ? "ok" : "warn"}`} style={{ marginTop: 6 }}>
               {mode === "linked" ? "Catalogue site" : "Hors catalogue"}
             </span>
+            {selected.stock_status ? (
+              <span className={`picker-pill ${selected.stock_status === "instock" ? "ok" : "warn"}`} style={{ marginTop: 6 }}>
+                {selected.stock_status === "instock" ? "En stock" : selected.stock_status === "onbackorder" ? "Sur commande" : "Rupture"}
+              </span>
+            ) : null}
           </div>
           <div className="picker-selected-aside">
             {selected.display_price != null ? (
@@ -543,6 +598,12 @@ function ProductPicker({ value, onChange, onPick, selected }) {
           {loading ? <span className="picker-loading">Recherche…</span> : null}
         </div>
       )}
+      <div className="picker-status-row catalog-sync-row">
+        <span className="picker-pill">{syncLabel}</span>
+        <button type="button" className="btn btn-sm" disabled={syncing || catalogInfo?.running} onClick={refreshCatalog}>
+          {syncing ? "Mise à jour…" : "Mettre à jour depuis le site"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -986,6 +1047,7 @@ const EVENT_ACTION_LABELS = {
   back_to_draft: "Retour brouillon",
   reopen: "Réouverture",
   check: "Contrôle IA",
+  video: "Vidéo lancée",
 };
 
 const VERDICTS = {
@@ -1148,6 +1210,18 @@ const PLACEMENT_OPTIONS = {
     { id: "video", label: "Vidéo", hint: "Publication TikTok" },
     { id: "story", label: "Stories", hint: "éphémère" },
   ],
+  pinterest: [
+    { id: "pin", label: "Épingle", hint: "Affiche + lien vers le site" },
+    { id: "video", label: "Épingle vidéo", hint: "Clip vertical" },
+  ],
+  tumblr: [
+    { id: "photo", label: "Photo", hint: "Post image + légende" },
+    { id: "video", label: "Vidéo", hint: "Post vidéo" },
+    { id: "link", label: "Lien", hint: "Post vers la fiche produit" },
+  ],
+  reddit: [
+    { id: "post", label: "Publication", hint: "Titre + texte, communauté à choisir" },
+  ],
 };
 
 function defaultPlacementForFormat(format, network) {
@@ -1155,8 +1229,10 @@ function defaultPlacementForFormat(format, network) {
   const map = { feed: "feed", landscape: "feed", story: "story", reel: "reel" };
   let p = map[fmt] || "feed";
   const allowed = (PLACEMENT_OPTIONS[network] || []).map((x) => x.id);
-  if (network === "tiktok" && p === "reel") p = "video";
-  if (network === "tiktok" && p === "feed") p = "video";
+  if (network === "tiktok" && (p === "reel" || p === "feed")) p = "video";
+  if (network === "pinterest") p = fmt === "reel" || fmt === "story" ? "video" : "pin";
+  if (network === "tumblr") p = fmt === "reel" || fmt === "story" ? "video" : "photo";
+  if (network === "reddit") p = "post";
   if (!allowed.includes(p)) p = allowed[0] || "feed";
   return p;
 }
@@ -1206,6 +1282,7 @@ function ScheduleModal({
   format = "feed",
   allowPublishNow = true,
   saveOnly = false,
+  dateOnly = false,
   postTitle = "",
 }) {
   const seed = useMemo(() => {
@@ -1263,10 +1340,10 @@ function ScheduleModal({
       <div className="modal modal-wide publish-modal" onClick={(e) => e.stopPropagation()}>
         <div className="publish-head">
           <div>
-            <p className="drawer-kicker">Programmation</p>
-            <h3>{title || "Programmer la publication"}</h3>
+            <p className="drawer-kicker">Validation</p>
+            <h3>{title || "Choisir la date"}</h3>
             {postTitle ? <p className="publish-sub">{postTitle}</p> : (
-              <p className="publish-sub">Comme sur Meta : réseaux, emplacements, puis horaire</p>
+              <p className="publish-sub">La date suffit. La file d’envoi se crée toute seule.</p>
             )}
           </div>
           <button type="button" className="drawer-close" onClick={onClose} aria-label="Fermer">×</button>
@@ -1288,13 +1365,17 @@ function ScheduleModal({
           </div>
         ) : null}
 
+        {dateOnly ? (
+          <p className="publish-sub">Réseaux déjà choisis : {nets.map(networkLabel).join(", ") || "—"}</p>
+        ) : (
         <div className="field">
           <label>1 · Réseaux</label>
           <NetworkPicker value={nets} onChange={changeNets} disabled={busy} />
           {!nets.length ? <small className="field-hint warn">Sélectionnez au moins un réseau</small> : null}
         </div>
+        )}
 
-        {nets.length ? (
+        {!dateOnly && nets.length ? (
           <div className="field">
             <label>2 · Emplacements (où ça apparaît)</label>
             <div className="place-grid">
@@ -1328,7 +1409,7 @@ function ScheduleModal({
         {mode === "schedule" && !saveOnly ? (
           <>
             <div className="field">
-              <label>3 · Quand publier</label>
+              <label>{dateOnly ? "Quand publier" : "3 · Quand publier"}</label>
               <div className="slot-grid">
                 {slots.length ? (
                   slots.map((s) => (
@@ -1357,7 +1438,7 @@ function ScheduleModal({
           </>
         ) : mode === "now" && !saveOnly ? (
           <div className="publish-now-note">
-            La publication partira <strong>immédiatement</strong> sur les emplacements choisis (dès que les API Meta / TikTok sont connectées).
+            La publication part <strong>tout de suite</strong>. Le statut de chaque réseau s’affiche ensuite.
           </div>
         ) : null}
 
@@ -1399,8 +1480,8 @@ function ScheduleModal({
               : saveOnly
                 ? "Enregistrer la diffusion"
                 : mode === "now"
-                  ? "Publier maintenant"
-                  : "Confirmer la programmation"}
+                  ? "Approuver et publier"
+                  : "Approuver et programmer"}
           </button>
         </div>
       </div>
@@ -1443,6 +1524,7 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [approveThenDate, setApproveThenDate] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [capEditing, setCapEditing] = useState(false);
   const [capDraft, setCapDraft] = useState("");
@@ -1450,7 +1532,12 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
   const [capBusy, setCapBusy] = useState(false);
   const [capAiBusy, setCapAiBusy] = useState(false);
   const [imgZoom, setImgZoom] = useState(false);
+  const [tab, setTab] = useState("content");
   const [confirmDlg, setConfirmDlg] = useState(null); // { title, message, issues, tone, confirmLabel, resolve }
+
+  useEffect(() => {
+    setTab("content");
+  }, [post?.id]);
 
   function askConfirm(opts) {
     return new Promise((resolve) => {
@@ -1506,6 +1593,26 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
 
   // Avant l'envoi en validation / l'approbation : contrôle IA du prix et des textes
   async function guardedTransition(action) {
+    if (action === "submit" || action === "approve") {
+      const wantsBlog = postNetworks(post).some((n) => n === "tumblr" || n === "reddit");
+      const blogMissing = [];
+      if (!(post.blog_title || "").trim()) blogMissing.push("titre du blog");
+      if (!(post.blog_body || "").trim()) blogMissing.push("texte long");
+      if (wantsBlog && blogMissing.length) {
+        if (
+          !(await askConfirm({
+            title: "Contenu blog incomplet",
+            message: "Tumblr ou Reddit est ciblé, mais le texte long n’est pas prêt.",
+            issues: blogMissing.map((m) => `Manque : ${m} (onglet Textes)`),
+            tone: "warn",
+            confirmLabel: "Continuer quand même",
+          }))
+        ) {
+          setTab("content");
+          return;
+        }
+      }
+    }
     if (post.image_url && (action === "submit" || action === "approve")) {
       let qc = post.quality_check;
       if (!qc || qc.image_url !== post.image_url) {
@@ -1536,6 +1643,11 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
           return;
         }
       }
+    }
+    if (action === "approve") {
+      setApproveThenDate(true);
+      setScheduleOpen(true);
+      return;
     }
     runTransition(action);
   }
@@ -1664,11 +1776,10 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
       const ev = await api(`/posts/${post.id}/events`);
       setEvents(ev || []);
       setRejectOpen(false);
-      // Après approbation → enchaîner directement sur la date de publication
-      if (action === "approve") {
-        setScheduleOpen(true);
-      } else {
-        setScheduleOpen(false);
+      setScheduleOpen(false);
+      setApproveThenDate(false);
+      if (action === "schedule" || action === "publish" || action === "approve") {
+        setTab("diffusion");
       }
     } catch (err) {
       setError(err.message);
@@ -1760,6 +1871,29 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
           </div>
 
           <div className="drawer-side">
+          {post.rejection_reason ? (
+            <div className="error">Corrections demandées : {post.rejection_reason}</div>
+          ) : null}
+          {error ? <div className="error">{error}</div> : null}
+
+          <div className="drawer-tabs" role="tablist">
+            {DRAWER_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                className={tab === t.id ? "on" : ""}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <p className="drawer-tab-hint">{DRAWER_TABS.find((t) => t.id === tab)?.hint}</p>
+
+          {tab === "content" ? (
+          <>
           <section className="drawer-copy">
             <div className="drawer-copy-head">
               <h3>Légende</h3>
@@ -1817,6 +1951,15 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
             )}
           </section>
 
+          <BlogPanel
+            post={post}
+            disabled={busy || post.status === "published"}
+            onChanged={onChanged}
+          />
+          </>
+          ) : null}
+
+          {tab === "diffusion" ? (
           <section className="drawer-copy drawer-diffusion">
             <div className="drawer-copy-head">
               <h3>Diffusion</h3>
@@ -1826,12 +1969,13 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
               disabled={busy || post.status === "published"}
               onChange={(next) => {
                 if (!next.length) {
-                  setError("Choisissez au moins un réseau (Instagram, Facebook ou TikTok)");
+                  setError("Choisissez au moins un réseau");
                   return;
                 }
                 saveNetworks(next, post.placements);
               }}
             />
+            <DiffusionPlan post={post} networks={postNetworks(post)} onGoTab={setTab} />
             <ul className="drawer-place-list">
               {(placementsSummary(
                 normalizeClientPlacements(post.placements, postNetworks(post), post.format || "feed")
@@ -1841,13 +1985,23 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
             </ul>
             <p className="drawer-net-hint">
               {post.status === "published"
-                ? "Diffusion figée après publication"
+                ? "Chaque réseau indique s’il est en ligne, avec le lien du post."
                 : post.scheduled_at
-                  ? `Planifié le ${new Date(post.scheduled_at).toLocaleString("fr-FR")}`
-                  : "Réseaux + emplacements, puis programmez depuis le pied de page"}
+                  ? `Prévu le ${new Date(post.scheduled_at).toLocaleString("fr-FR")}. L’envoi part tout seul à cette heure.`
+                  : "Après validation, choisissez la date. La file se crée toute seule."}
             </p>
+            <h3 className="delivery-status-title">Statut par réseau</h3>
             <DeliveryPanel postId={post.id} deliveries={post.deliveries || []} embedded />
           </section>
+          ) : null}
+
+          {tab === "media" ? (
+          <>
+          <VideoPanel
+            post={post}
+            disabled={busy || post.status === "published"}
+            onChanged={onChanged}
+          />
 
           <CarouselEditor
             urls={(post.image_urls?.length ? post.image_urls : post.image_url ? [post.image_url] : [])}
@@ -1869,6 +2023,11 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
             }}
           />
 
+          </>
+          ) : null}
+
+          {tab === "control" ? (
+          <>
           <LegalFields
             post={post}
             disabled={busy || post.status === "published"}
@@ -1884,13 +2043,12 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
               <QualityBadge check={post.quality_check} busy={qcBusy} onRun={() => runCheck()} />
             </section>
           ) : null}
-
-          <CommentsThread postId={post.id} />
-
-          {post.rejection_reason ? (
-            <div className="error">Corrections demandées : {post.rejection_reason}</div>
+          </>
           ) : null}
-          {error ? <div className="error">{error}</div> : null}
+
+          {tab === "team" ? (
+          <>
+          <CommentsThread postId={post.id} />
 
           <section className="timeline">
             <h3>Historique</h3>
@@ -1911,6 +2069,8 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
               ))
             )}
           </section>
+          </>
+          ) : null}
           </div>
           </div>
         </div>
@@ -1918,20 +2078,26 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
         <div className={`drawer-footer ${!targets.length ? "is-done" : ""}`}>
           <div>
             <strong>
-              {post.status === "approved"
-                ? "Choisir la date"
-                : targets.length
-                  ? "Prochaine étape"
-                  : "Terminé"}
+              {post.status === "in_review"
+                ? "Approuver et choisir la date"
+                : post.status === "approved"
+                  ? "Choisir la date"
+                  : post.status === "scheduled"
+                    ? "Date choisie"
+                    : targets.length
+                      ? "Prochaine étape"
+                      : "Terminé"}
             </strong>
             <small>
-              {post.status === "approved"
-                ? "Quand cette affiche doit-elle sortir ?"
-                : targets.length
-                  ? "Faites avancer cette affiche"
-                  : post.status === "published"
-                    ? "Déjà en ligne — rien à faire"
-                    : "Aucune action disponible"}
+              {post.status === "in_review" || post.status === "approved"
+                ? "Une seule action : la date. La file se crée toute seule."
+                : post.status === "scheduled"
+                  ? "L’envoi part tout seul à l’heure prévue."
+                  : targets.length
+                    ? "Faites avancer cette affiche"
+                    : post.status === "published"
+                      ? "Vérifiez le lien de chaque réseau"
+                      : "Aucune action disponible"}
             </small>
           </div>
           <div className="btn-row drawer-actions">
@@ -1940,9 +2106,9 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
                 {ACTION_LABELS.submit}
               </button>
             )}
-            {targets.includes("approved") && (
+            {post.status === "in_review" && targets.includes("approved") && (
               <button className="btn btn-primary" disabled={busy || qcBusy} onClick={() => guardedTransition("approve")}>
-                {ACTION_LABELS.approve}
+                Approuver et choisir la date
               </button>
             )}
             {targets.includes("rejected") && (
@@ -1950,14 +2116,14 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
                 {ACTION_LABELS.reject}
               </button>
             )}
-            {targets.includes("scheduled") && (
-              <button className="btn btn-primary" disabled={busy} onClick={() => setScheduleOpen(true)}>
-                Programmer la diffusion
+            {post.status === "approved" && (
+              <button className="btn btn-primary" disabled={busy} onClick={() => { setApproveThenDate(false); setScheduleOpen(true); }}>
+                Choisir la date
               </button>
             )}
-            {targets.includes("published") && (
-              <button className="btn" disabled={busy} onClick={() => setScheduleOpen(true)}>
-                Publier / planifier…
+            {post.status === "scheduled" && (
+              <button className="btn" disabled={busy} onClick={() => { setApproveThenDate(false); setScheduleOpen(true); }}>
+                Changer la date
               </button>
             )}
             {targets.includes("draft") && post.status !== "approved" && (
@@ -2016,10 +2182,12 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
           networks={postNetworks(post)}
           placements={post.placements}
           format={post.format || "feed"}
-          allowPublishNow={["approved", "scheduled"].includes(post.status)}
-          saveOnly={!["approved", "scheduled"].includes(post.status)}
+          title={approveThenDate || post.status === "in_review" ? "Approuver et choisir la date" : "Choisir la date"}
+          allowPublishNow
+          saveOnly={false}
+          dateOnly
           existingPosts={posts.filter((p) => p.id !== post.id && (p.scheduled_at || p.published_at))}
-          onClose={() => setScheduleOpen(false)}
+          onClose={() => { setScheduleOpen(false); setApproveThenDate(false); }}
           onConfirm={async ({ mode, scheduled_at, networks, placements }) => {
             if (!networks?.length) {
               setError("Choisissez au moins un réseau");
@@ -2027,12 +2195,51 @@ function PostDrawer({ post, posts = [], onClose, onChanged, isAdmin, onDeleted, 
             }
             const saved = await saveNetworks(networks, placements);
             if (!saved) return;
-            if (mode === "now") {
-              await runTransition("publish");
-            } else if (mode === "schedule") {
-              await runTransition("schedule", { scheduled_at });
+            const when = mode === "now" ? new Date().toISOString() : scheduled_at;
+            const shouldApprove = approveThenDate || ["in_review", "draft", "rejected"].includes(post.status);
+            setBusy(true);
+            setError("");
+            try {
+              let updated = saved;
+              if (shouldApprove) {
+                updated = await api(`/posts/${post.id}/transition`, {
+                  method: "POST",
+                  body: JSON.stringify({ action: "approve", scheduled_at: when }),
+                });
+              }
+              if (updated.status === "approved" || (!shouldApprove && post.status === "approved")) {
+                updated = await api(`/posts/${post.id}/transition`, {
+                  method: "POST",
+                  body: JSON.stringify(
+                    mode === "now"
+                      ? { action: "publish" }
+                      : { action: "schedule", scheduled_at: when }
+                  ),
+                });
+              } else if (!shouldApprove && post.status === "scheduled") {
+                if (mode === "now") {
+                  updated = await api(`/posts/${post.id}/transition`, {
+                    method: "POST",
+                    body: JSON.stringify({ action: "publish" }),
+                  });
+                } else {
+                  updated = await api(`/posts/${post.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ scheduled_at: when }),
+                  });
+                }
+              }
+              onChanged(updated);
+              const ev = await api(`/posts/${post.id}/events`);
+              setEvents(ev || []);
+              setScheduleOpen(false);
+              setApproveThenDate(false);
+              setTab("diffusion");
+            } catch (err) {
+              setError(err.message);
+            } finally {
+              setBusy(false);
             }
-            setScheduleOpen(false);
           }}
         />
       ) : null}
@@ -2257,6 +2464,14 @@ function CreateView({ onSaved, initialBrief }) {
   const [loadingSitePhoto, setLoadingSitePhoto] = useState(false);
   const [packImages, setPackImages] = useState([]);
   const [afficheNotes, setAfficheNotes] = useState("");
+  const [blogTitle, setBlogTitle] = useState("");
+  const [blogBody, setBlogBody] = useState("");
+  const [blogTags, setBlogTags] = useState("");
+  const [blogCommunity, setBlogCommunity] = useState("");
+  const [blogSource, setBlogSource] = useState("");
+
+  const wantsBlog = (brief.networks || []).some((n) => n === "tumblr" || n === "reddit");
+  const blogReady = Boolean(blogTitle.trim() && blogBody.trim());
 
   useEffect(() => {
     if (!initialBrief) return;
@@ -2376,8 +2591,22 @@ function CreateView({ onSaved, initialBrief }) {
       setModeHint(
         catalogRow?.image_url
           ? "Photo site prête — on composera une affiche (pas un collage brut)"
-          : "Choisissez le texte, puis le rendu"
+          : "Choisissez le texte de la légende"
       );
+      if (wantsBlog) {
+        try {
+          const draft = await ensureDraftPost(catalogRow, list[0]?.caption || "");
+          const blog = await api(`/posts/${draft.id}/blog`, { method: "POST" });
+          setBlogTitle(blog.blog_title || "");
+          setBlogBody(blog.blog_body || "");
+          setBlogTags(blog.blog_tags || "");
+          setBlogCommunity(blog.blog_community || "");
+          setBlogSource(blog.blog_body ? "ai" : "fallback");
+        } catch (blogErr) {
+          setBlogSource("fallback");
+          setError(blogErr.message || "Le blog n’a pas pu être rédigé. Écrivez-le ici.");
+        }
+      }
       setStep(2);
     } catch (err) {
       setError(err.message);
@@ -2467,8 +2696,13 @@ function CreateView({ onSaved, initialBrief }) {
       runCopy();
     }
     else if (step === 2 && (caption.trim() || variants.length)) {
-      createAfficheFromSitePhoto();
+      if (wantsBlog && !blogReady) {
+        setError("Complétez le titre et le texte du blog avant le visuel.");
+        return;
+      }
+      setStep(3);
     }
+    else if (step === 3 && !selectedImages.length) createAfficheFromSitePhoto();
     else if (step === 3 && selectedImages.length) setStep(4);
     else if (step === 4 && selectedImages.length) persist(false);
   }
@@ -2485,7 +2719,32 @@ function CreateView({ onSaved, initialBrief }) {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, step, brief.product_name, caption, variants.length, selectedImages.length, imagePrompt, hashtags]);
+  }, [busy, step, brief.product_name, caption, variants.length, selectedImages.length, imagePrompt, hashtags, wantsBlog, blogReady]);
+
+  async function ensureDraftPost(catalogRow, captionText) {
+    const networks = brief.networks?.length ? brief.networks : ["instagram"];
+    const site =
+      brief.content_type !== "pack" && catalogRow?.permalink
+        ? catalogRow.permalink
+        : "https://bricodari.tn";
+    const payload = {
+      product_name: String(brief.product_name || ""),
+      offer_text: String(brief.offer_text || ""),
+      tone: String(brief.tone || "promo"),
+      format: brief.format || "feed",
+      networks,
+      network: networks.join(","),
+      title: String(brief.product_name || "Affiche"),
+      caption: String(captionText || ""),
+      site_url: site,
+    };
+    if (savedId) {
+      return api(`/posts/${savedId}`, { method: "PATCH", body: JSON.stringify(payload) });
+    }
+    const created = await api("/posts", { method: "POST", body: JSON.stringify({ ...payload, status: "draft" }) });
+    setSavedId(created.id);
+    return created;
+  }
 
   async function persist(andSubmit = false) {
     setBusy("save");
@@ -2516,6 +2775,16 @@ function CreateView({ onSaved, initialBrief }) {
         image_url: albumUrls[0] || null,
         image_urls: albumUrls,
       };
+      // Lien vers la fiche produit du site (sinon la page d'accueil par défaut côté serveur)
+      if (brief.content_type !== "pack" && pickedProduct?.permalink) {
+        payload.site_url = pickedProduct.permalink;
+      }
+      if (wantsBlog) {
+        payload.blog_title = blogTitle.trim();
+        payload.blog_body = blogBody.trim();
+        payload.blog_tags = blogTags.trim();
+        payload.blog_community = blogCommunity.trim();
+      }
       let post;
       if (savedId) {
         post = await api(`/posts/${savedId}`, { method: "PATCH", body: JSON.stringify(payload) });
@@ -2542,14 +2811,12 @@ function CreateView({ onSaved, initialBrief }) {
       <div className="topbar">
         <div>
           <h1>Composer</h1>
-          <p>Produit ou pack → texte → image → envoi · <kbd>Entrée</kbd> pour avancer</p>
+          <p>Produit et réseaux → textes → visuel → relecture · <kbd>Entrée</kbd> pour avancer</p>
         </div>
       </div>
 
-      <FlowRail status={savedId ? "draft" : "draft"} />
-
       <div className="wizard-steps">
-        {[[1, "Brief"], [2, "Texte"], [3, "Visuel"], [4, "Soumettre"]].map(([n, label]) => (
+        {[[1, "Quoi et où"], [2, "Textes"], [3, "Visuel"], [4, "Relire et envoyer"]].map(([n, label]) => (
           <button
             key={n}
             type="button"
@@ -2685,7 +2952,7 @@ function CreateView({ onSaved, initialBrief }) {
               <div className="field">
                 <label>Réseaux</label>
                 <div className="chip-row">
-                  {[["instagram", "Instagram"], ["facebook", "Facebook"], ["tiktok", "TikTok"]].map(([id, label]) => (
+                  {NETWORK_OPTIONS.map(({ id, label }) => (
                     <button
                       key={id}
                       type="button"
@@ -2698,6 +2965,9 @@ function CreateView({ onSaved, initialBrief }) {
                 </div>
                 <small style={{ color: "var(--muted)", display: "block", marginTop: 6 }}>
                   {(brief.networks || []).length} réseau{(brief.networks || []).length > 1 ? "x" : ""}
+                  {wantsBlog
+                    ? " · cette publication aura une affiche et un texte long (Tumblr ou Reddit)"
+                    : " · affiche et légende"}
                 </small>
               </div>
               <div className="field">
@@ -2734,8 +3004,8 @@ function CreateView({ onSaved, initialBrief }) {
                 </div>
               ) : null}
               <div className="step-guide">
-                <strong>1. Choisissez le texte</strong>
-                <span>Puis le rendu de l’image — sans jargon technique</span>
+                <strong>Choisissez la légende</strong>
+                <span>Le texte court qui accompagne l’affiche sur les réseaux sociaux</span>
               </div>
               <div className="variant-list">
                 {variants.map((v, i) => (
@@ -2771,97 +3041,144 @@ function CreateView({ onSaved, initialBrief }) {
                   <label>Hashtags</label>
                   <input value={hashtags} onChange={(e) => setHashtags(e.target.value)} />
                 </div>
-                <div className="field">
-                  <label>Choisir le style Bricodari</label>
-                  <p className="field-hint">
-                    Inspiré de vos vraies publications — l’IA reprend les couleurs, la mise en page et votre pied de page
-                  </p>
-                  <div className="style-cards">
-                    {VISUAL_STYLES.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        className={`style-card ${visualStyle === s.id ? "on" : ""}`}
-                        onClick={() => {
-                          setVisualStyle(s.id);
-                          setImagePrompt(buildVisualPrompt(s.id, brief, caption, "", pickedProduct));
-                        }}
-                      >
-                        <StyleThumb id={s.id} />
-                        <div className="style-card-meta">
-                          <strong>{s.label}</strong>
-                          <span>{s.desc}</span>
-                        </div>
-                        <span className={`style-check ${visualStyle === s.id ? "on" : ""}`} aria-hidden>
-                          {visualStyle === s.id ? "✓" : ""}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  {loadingSitePhoto ? (
-                    <div className="site-photo-banner warn">
-                      <div>
-                        <strong>Chargement de la photo site…</strong>
-                        <span>Récupération depuis bricodari.tn</span>
-                      </div>
+                {wantsBlog ? (
+                  <div className="composer-blog">
+                    <div className="step-guide">
+                      <strong>Texte long du blog</strong>
+                      <span>
+                        Pour Tumblr et Reddit. Ce n’est pas la légende Instagram.
+                        {blogSource === "fallback" ? " Brouillon de secours : relisez-le." : ""}
+                      </span>
                     </div>
-                  ) : pickedProduct?.image_url ? (
-                    <div className="site-photo-banner">
-                      <img src={pickedProduct.image_url} alt="" />
-                      <div>
-                        <strong>Photo officielle du site trouvée</strong>
-                        <span>L’IA s’en sert comme référence pour concevoir l’affiche (produit fidèle)</span>
-                      </div>
+                    <div className="field">
+                      <label>Titre</label>
+                      <input value={blogTitle} onChange={(e) => setBlogTitle(e.target.value)} />
                     </div>
-                  ) : (
-                    <div className="site-photo-banner warn">
-                      <div>
-                        <strong>Pas de photo site</strong>
-                        <span>Resélectionnez le produit dans la liste catalogue (pas seulement le nom tapé)</span>
-                        <button
-                          type="button"
-                          className="btn btn-soft"
-                          style={{ marginTop: 8 }}
-                          disabled={loadingSitePhoto || !brief.product_name.trim()}
-                          onClick={() => ensureSitePhoto(pickedProduct)}
-                        >
-                          Recharger la photo site
-                        </button>
-                      </div>
+                    <div className="field">
+                      <label>Texte long</label>
+                      <textarea rows={8} value={blogBody} onChange={(e) => setBlogBody(e.target.value)} />
                     </div>
-                  )}
-                  <div className="field" style={{ marginTop: 14 }}>
-                    <label>Votre consigne pour l’affiche (optionnel)</label>
-                    <p className="field-hint">
-                      Écrivez simplement, comme à ChatGPT. Ex : « prix en très gros, ajoute livraison gratuite,
-                      fond plus clair »
+                    <div className="field">
+                      <label>Tags</label>
+                      <input value={blogTags} onChange={(e) => setBlogTags(e.target.value)} placeholder="climatiseur, bricolage, Tunisie" />
+                    </div>
+                    {(brief.networks || []).includes("reddit") ? (
+                      <div className="field">
+                        <label>Communauté Reddit</label>
+                        <input
+                          value={blogCommunity}
+                          onChange={(e) => setBlogCommunity(e.target.value)}
+                          placeholder="ex. r/Tunisie"
+                        />
+                      </div>
+                    ) : null}
+                    <p className="drawer-net-hint">
+                      Lien du site :{" "}
+                      {brief.content_type !== "pack" && pickedProduct?.permalink
+                        ? pickedProduct.permalink
+                        : "https://bricodari.tn"}
                     </p>
-                    <textarea
-                      value={afficheNotes}
-                      onChange={(e) => setAfficheNotes(e.target.value)}
-                      rows={3}
-                      placeholder="Ex : mets le mot PROMO en haut, ajoute « Stock limité »…"
-                    />
                   </div>
-                </div>
+                ) : null}
                 <div className="btn-row">
                   <button className="btn" onClick={() => setStep(1)}>Retour</button>
                   <button
                     className="btn btn-primary"
                     type="button"
-                    disabled={busy}
-                    onClick={createAfficheFromSitePhoto}
+                    disabled={busy || !caption.trim() || (wantsBlog && !blogReady)}
+                    onClick={() => {
+                      setError("");
+                      setStep(3);
+                    }}
                   >
-                    {busy === "affiche" ? "L’IA conçoit vos affiches… (≈1 min)" : "Créer les affiches →"}
+                    Visuel →
                   </button>
-                  <span className="shortcut-hint">Ctrl+Entrée</span>
+                  <span className="shortcut-hint">Entrée</span>
                 </div>
               </div>
             </>
           )}
 
-          {step >= 3 && (
+          {step === 3 && (
             <>
+              <div className="step-guide">
+                <strong>Choisissez le style, puis créez l’affiche</strong>
+                <span>L’IA s’appuie sur la photo du site quand elle est disponible</span>
+              </div>
+              <div className="style-cards">
+                {VISUAL_STYLES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`style-card ${visualStyle === s.id ? "on" : ""}`}
+                    onClick={() => {
+                      setVisualStyle(s.id);
+                      setImagePrompt(buildVisualPrompt(s.id, brief, caption, "", pickedProduct));
+                    }}
+                  >
+                    <StyleThumb id={s.id} />
+                    <div className="style-card-meta">
+                      <strong>{s.label}</strong>
+                      <span>{s.desc}</span>
+                    </div>
+                    <span className={`style-check ${visualStyle === s.id ? "on" : ""}`} aria-hidden>
+                      {visualStyle === s.id ? "✓" : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {loadingSitePhoto ? (
+                <div className="site-photo-banner warn">
+                  <div>
+                    <strong>Chargement de la photo site…</strong>
+                    <span>Récupération depuis bricodari.tn</span>
+                  </div>
+                </div>
+              ) : pickedProduct?.image_url ? (
+                <div className="site-photo-banner">
+                  <img src={pickedProduct.image_url} alt="" />
+                  <div>
+                    <strong>Photo officielle du site trouvée</strong>
+                    <span>L’IA s’en sert comme référence pour concevoir l’affiche (produit fidèle)</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="site-photo-banner warn">
+                  <div>
+                    <strong>Pas de photo site</strong>
+                    <span>Resélectionnez le produit dans la liste catalogue (pas seulement le nom tapé)</span>
+                    <button
+                      type="button"
+                      className="btn btn-soft"
+                      style={{ marginTop: 8 }}
+                      disabled={loadingSitePhoto || !brief.product_name.trim()}
+                      onClick={() => ensureSitePhoto(pickedProduct)}
+                    >
+                      Recharger la photo site
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="field" style={{ marginTop: 14 }}>
+                <label>Votre consigne pour l’affiche (optionnel)</label>
+                <textarea
+                  value={afficheNotes}
+                  onChange={(e) => setAfficheNotes(e.target.value)}
+                  rows={3}
+                  placeholder="Ex : mets le mot PROMO en haut, ajoute « Stock limité »…"
+                />
+              </div>
+              <div className="btn-row" style={{ marginBottom: 12 }}>
+                <button className="btn" type="button" onClick={() => setStep(2)}>Retour</button>
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={busy}
+                  onClick={createAfficheFromSitePhoto}
+                >
+                  {busy === "affiche" ? "L’IA conçoit vos affiches… (≈1 min)" : images.length ? "Nouvelles propositions" : "Créer les affiches"}
+                </button>
+              </div>
               <div className="form-grid" style={{ marginBottom: 12 }}>
                 <p style={{ margin: 0, color: "var(--muted)", fontSize: 13 }}>
                   {images.length
@@ -2909,7 +3226,6 @@ function CreateView({ onSaved, initialBrief }) {
                           }
                           return [...prev, i];
                         });
-                        setStep(4);
                       }}
                     >
                       <img src={img.url} alt={img.style || `Variante ${i + 1}`} />
@@ -2921,25 +3237,60 @@ function CreateView({ onSaved, initialBrief }) {
                   );
                 })}
               </div>
-              <div className="form-grid">
-                <div className="action-panel" style={{ margin: 0 }}>
-                  <h3>Envoi</h3>
-                  <p style={{ margin: "0 0 12px", color: "var(--muted)", fontSize: 13 }}>
-                    1 image = post · plusieurs = album
-                  </p>
-                  <div className="btn-row">
-                    <button className="btn" onClick={() => setStep(2)}>Retour</button>
-                    <button className="btn" disabled={busy || !selectedImages.length} onClick={() => persist(false)}>
-                      {busy === "save" ? "…" : "Brouillon"}
-                    </button>
-                    <button className="btn btn-primary" disabled={busy || !selectedImages.length} onClick={() => persist(true)}>
-                      En validation
-                    </button>
-                    <span className="shortcut-hint">Entrée = brouillon</span>
-                  </div>
-                </div>
+              <div className="btn-row">
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={busy || !selectedImages.length}
+                  onClick={() => setStep(4)}
+                >
+                  Relire →
+                </button>
               </div>
             </>
+          )}
+
+          {step === 4 && (
+            <div className="composer-review">
+              <div className="step-guide">
+                <strong>Relisez avant d’envoyer</strong>
+                <span>Affiche, légende{wantsBlog ? ", blog et lien du site" : ""}</span>
+              </div>
+              {selectedImages[0] != null && images[selectedImages[0]] ? (
+                <img
+                  className="composer-review-img"
+                  src={typeof images[selectedImages[0]] === "string" ? images[selectedImages[0]] : images[selectedImages[0]].url}
+                  alt=""
+                />
+              ) : null}
+              <p><strong>Réseaux :</strong> {(brief.networks || []).join(", ")}</p>
+              <p className="drawer-caption">{caption || "Aucune légende"}</p>
+              {wantsBlog ? (
+                <div className="composer-blog">
+                  <p><strong>{blogTitle || "Titre du blog manquant"}</strong></p>
+                  <p className="drawer-caption">{blogBody || "Texte long manquant"}</p>
+                  <p className="drawer-net-hint">
+                    {brief.content_type !== "pack" && pickedProduct?.permalink
+                      ? pickedProduct.permalink
+                      : "https://bricodari.tn"}
+                  </p>
+                </div>
+              ) : null}
+              <div className="btn-row">
+                <button className="btn" type="button" onClick={() => setStep(3)}>Retour</button>
+                <button className="btn" disabled={busy || !selectedImages.length} onClick={() => persist(false)}>
+                  {busy === "save" ? "…" : "Enregistrer en brouillon"}
+                </button>
+                <button
+                  className="btn btn-primary"
+                  disabled={busy || !selectedImages.length || (wantsBlog && !blogReady)}
+                  onClick={() => persist(true)}
+                >
+                  Envoyer en validation
+                </button>
+                <span className="shortcut-hint">Entrée = brouillon</span>
+              </div>
+            </div>
           )}
         </div>
 
@@ -3048,6 +3399,33 @@ function PipelineView({ posts, onOpen }) {
   );
 }
 
+function inDay(raw, start, end) {
+  if (!raw) return false;
+  const t = new Date(raw).getTime();
+  return t >= start.getTime() && t < end.getTime();
+}
+
+function NetworkStatusLine({ post }) {
+  const groups = groupDeliveriesByNetwork(post.deliveries || []);
+  if (!groups.length) {
+    return <small className="dash-net-empty">Statut par réseau dès que la date est choisie</small>;
+  }
+  return (
+    <div className="dash-net-line">
+      {groups.map((g) => (
+        <span key={g.network} className={`dash-net-chip ${g.status}`}>
+          {networkLabelFr(g.network)} · {g.label}
+          {g.urls[0] ? (
+            <a href={g.urls[0]} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+              Voir le post
+            </a>
+          ) : null}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function HomeView({ posts, user, onCreate, onChat, onOpenTemplate, onGo, onOpen }) {
   const now = new Date();
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -3055,83 +3433,49 @@ function HomeView({ posts, user, onCreate, onChat, onOpenTemplate, onGo, onOpen 
   const endOfWeek = new Date(startOfDay.getTime() + 7 * 86400000);
 
   const review = posts.filter((p) => p.status === "in_review");
-  const approved = posts.filter((p) => p.status === "approved");
-  const scheduled = posts.filter((p) => p.status === "scheduled" && p.scheduled_at);
-  const today = scheduled.filter((p) => {
-    const t = new Date(p.scheduled_at).getTime();
-    return t >= startOfDay.getTime() && t < endOfDay.getTime();
-  });
-  const thisWeek = scheduled
-    .filter((p) => {
-      const t = new Date(p.scheduled_at).getTime();
-      return t >= startOfDay.getTime() && t < endOfWeek.getTime();
-    })
+  const failedPosts = posts.filter((p) => (p.deliveries || []).some((d) => d.status === "failed"));
+  const today = posts
+    .filter((p) => inDay(p.scheduled_at, startOfDay, endOfDay) || inDay(p.published_at, startOfDay, endOfDay))
+    .sort((a, b) => new Date(a.scheduled_at || a.published_at) - new Date(b.scheduled_at || b.published_at));
+  const thisWeek = posts
+    .filter((p) => p.status === "scheduled" && p.scheduled_at && inDay(p.scheduled_at, startOfDay, endOfWeek))
     .sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
-  const publishedWeek = posts.filter((p) => {
-    if (p.status !== "published" || !p.published_at) return false;
-    return new Date(p.published_at).getTime() >= startOfDay.getTime() - 6 * 86400000;
-  });
-  const failedDeliveries = posts.filter((p) =>
-    (p.deliveries || []).some((d) => d.status === "failed")
-  ).length;
-  const drafts = posts.filter((p) => p.status === "draft").length;
-
-  const priority = [
-    ...review.map((p) => ({ post: p, kind: "validate", label: "À valider" })),
-    ...approved.map((p) => ({ post: p, kind: "schedule", label: "À planifier" })),
-    ...today.map((p) => ({ post: p, kind: "today", label: "Aujourd’hui" })),
-  ].slice(0, 8);
-
   const recent = [...posts]
     .sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0))
     .slice(0, 6);
 
   const firstName = user?.full_name?.split(" ")[0] || "";
-  const headline = review.length
-    ? `${review.length} à valider`
-    : approved.length
-      ? `${approved.length} prête${approved.length > 1 ? "s" : ""} à planifier`
-      : today.length
-        ? `${today.length} diffusion${today.length > 1 ? "s" : ""} aujourd’hui`
-        : "Studio à jour";
+  const headline = failedPosts.length
+    ? `${failedPosts.length} échec${failedPosts.length > 1 ? "s" : ""} à regarder`
+    : today.length
+      ? `${today.length} publication${today.length > 1 ? "s" : ""} aujourd’hui`
+      : review.length
+        ? `${review.length} contenu${review.length > 1 ? "s" : ""} à valider`
+        : "Rien d’urgent ce matin";
 
   const kpis = [
-    { id: "review", label: "À valider", value: review.length, hint: "File validation", go: "pipeline", tone: review.length ? "warn" : "" },
-    { id: "ready", label: "À planifier", value: approved.length, hint: "Approuvées", go: "calendar", tone: approved.length ? "accent" : "" },
-    { id: "today", label: "Aujourd’hui", value: today.length, hint: "Planifiées", go: "calendar", tone: today.length ? "info" : "" },
-    { id: "week", label: "Publiées (7 j)", value: publishedWeek.length, hint: "Sorties récentes", go: "posts", tone: "" },
+    { id: "fail", label: "Échecs", value: failedPosts.length, hint: "Raison et réseau", go: "posts", tone: failedPosts.length ? "warn" : "" },
+    { id: "today", label: "Aujourd’hui", value: today.length, hint: "Prévues ou sorties", go: "calendar", tone: today.length ? "info" : "" },
+    { id: "review", label: "À valider", value: review.length, hint: "Approuver et dater", go: "pipeline", tone: review.length ? "accent" : "" },
   ];
 
   return (
     <>
       <section className="home-hero dash-hero">
         <div className="dash-hero-main">
-          <p className="dash-kicker">Tableau de bord</p>
+          <p className="dash-kicker">Tableau de bord du matin</p>
           <h1>Bonjour{firstName ? ` ${firstName}` : ""}</h1>
-          <p className="dash-lead">{headline}. Gérez création, validation et diffusion depuis un seul endroit.</p>
+          <p className="dash-lead">{headline}. D’abord les échecs, les publications du jour, puis ce qui attend une validation.</p>
           <div className="actions">
             <button className="btn btn-primary" type="button" onClick={onCreate}>
               <Icon name="plus" /> Composer
             </button>
-            <button className="btn" type="button" onClick={onChat}>Créer (Chat)</button>
-            <button className="btn" type="button" onClick={() => onGo("pipeline")}>Pipeline</button>
-            <button className="btn" type="button" onClick={() => onGo("calendar")}>Calendrier</button>
-          </div>
-        </div>
-        <div className="dash-hero-aside">
-          <div className="dash-pulse">
-            <strong>{posts.length}</strong>
-            <span>publications</span>
-          </div>
-          <div className="dash-pulse-meta">
-            <span>{drafts} brouillon{drafts !== 1 ? "s" : ""}</span>
-            <span>{scheduled.length} planifiée{scheduled.length !== 1 ? "s" : ""}</span>
-            {failedDeliveries ? <span className="dash-fail">{failedDeliveries} échec{failedDeliveries > 1 ? "s" : ""} diffusion</span> : <span>Diffusions OK</span>}
+            <button className="btn" type="button" onClick={() => onGo("pipeline")}>À valider</button>
           </div>
         </div>
       </section>
 
-      <div className="kpi-row dash-kpi-row">
+      <div className="kpi-row dash-kpi-row dash-morning-kpis">
         {kpis.map((k) => (
           <button
             type="button"
@@ -3146,23 +3490,92 @@ function HomeView({ posts, user, onCreate, onChat, onOpenTemplate, onGo, onOpen 
         ))}
       </div>
 
-      <div className="home-grid dash-grid">
+      <div className="dash-morning">
         <div className="panel">
           <div className="section-head">
-            <h2>Priorités</h2>
-            <button type="button" onClick={() => onGo(review.length ? "pipeline" : "calendar")}>
-              {review.length ? "Ouvrir pipeline" : "Calendrier"}
-            </button>
+            <h2>Échecs</h2>
+            <span className="count">{failedPosts.length}</span>
           </div>
           <div className="feed-list dash-priority">
-            {!priority.length ? (
-              <div className="empty">
-                <strong>Rien d’urgent</strong>
-                Créez une affiche ou planifiez la prochaine diffusion
+            {!failedPosts.length ? (
+              <div className="empty-inline" style={{ padding: "18px" }}>
+                <strong>Aucun échec</strong>
+                <span>Les envois du moment n’ont pas échoué.</span>
               </div>
             ) : (
-              priority.map(({ post: p, kind, label }) => (
-                <button key={`${kind}-${p.id}`} type="button" className="queue-item" onClick={() => onOpen(p)}>
+              failedPosts.map((p) => {
+                const reasons = groupDeliveriesByNetwork(p.deliveries || [])
+                  .filter((g) => g.status === "failed")
+                  .flatMap((g) => g.reasons.map((r) => `${networkLabelFr(g.network)} : ${r}`));
+                return (
+                  <button key={p.id} type="button" className="queue-item dash-fail-item" onClick={() => onOpen(p)}>
+                    {p.image_url ? (
+                      <img src={p.image_url} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover" }} />
+                    ) : (
+                      <div className="feed-ph" />
+                    )}
+                    <div>
+                      <strong>{p.title || p.product_name}</strong>
+                      <NetworkStatusLine post={p} />
+                      {reasons[0] ? <small className="dash-reason">{reasons[0]}</small> : null}
+                    </div>
+                    <span className="badge rejected">Échec</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="section-head">
+            <h2>Publications du jour</h2>
+            <button type="button" onClick={() => onGo("calendar")}>Calendrier</button>
+          </div>
+          <div className="feed-list dash-priority">
+            {!today.length ? (
+              <div className="empty-inline" style={{ padding: "18px" }}>
+                <strong>Rien aujourd’hui</strong>
+                <span>Aucune publication prévue ou sortie ce jour.</span>
+              </div>
+            ) : (
+              today.map((p) => (
+                <button key={p.id} type="button" className="queue-item" onClick={() => onOpen(p)}>
+                  {p.image_url ? (
+                    <img src={p.image_url} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover" }} />
+                  ) : (
+                    <div className="feed-ph" />
+                  )}
+                  <div>
+                    <strong>{p.title || p.product_name}</strong>
+                    <small style={{ color: "var(--muted)" }}>
+                      {(p.published_at || p.scheduled_at)
+                        ? new Date(p.published_at || p.scheduled_at).toLocaleString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+                        : ""}
+                    </small>
+                    <NetworkStatusLine post={p} />
+                  </div>
+                  <span className={`badge ${p.status}`}>{statusLabel(p.status)}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="section-head">
+            <h2>À valider</h2>
+            <button type="button" onClick={() => onGo("pipeline")}>Pipeline</button>
+          </div>
+          <div className="feed-list dash-priority">
+            {!review.length ? (
+              <div className="empty-inline" style={{ padding: "18px" }}>
+                <strong>Rien à valider</strong>
+                <span>Aucun contenu n’attend le responsable.</span>
+              </div>
+            ) : (
+              review.map((p) => (
+                <button key={p.id} type="button" className="queue-item" onClick={() => onOpen(p)}>
                   {p.image_url ? (
                     <img src={p.image_url} alt="" style={{ width: 56, height: 56, borderRadius: 10, objectFit: "cover" }} />
                   ) : (
@@ -3172,22 +3585,18 @@ function HomeView({ posts, user, onCreate, onChat, onOpenTemplate, onGo, onOpen 
                     <strong>{p.title || p.product_name}</strong>
                     <small style={{ color: "var(--muted)" }}>
                       {postNetworks(p).map(networkLabel).join(" · ")}
-                      {p.scheduled_at
-                        ? ` · ${new Date(p.scheduled_at).toLocaleString("fr-FR", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`
-                        : p.submitted_at
-                          ? ` · soumis ${new Date(p.submitted_at).toLocaleString("fr-FR")}`
-                          : ""}
+                      {p.submitted_at ? ` · ${new Date(p.submitted_at).toLocaleString("fr-FR")}` : ""}
                     </small>
                   </div>
-                  <span className={`badge ${kind === "validate" ? "in_review" : kind === "today" ? "scheduled" : "approved"}`}>
-                    {label}
-                  </span>
+                  <span className="badge in_review">À valider</span>
                 </button>
               ))
             )}
           </div>
         </div>
+      </div>
 
+      <div className="home-grid dash-grid-bottom">
         <div className="panel">
           <div className="section-head">
             <h2>7 prochains jours</h2>
@@ -3196,8 +3605,8 @@ function HomeView({ posts, user, onCreate, onChat, onOpenTemplate, onGo, onOpen 
           <div className="feed-list dash-week">
             {!thisWeek.length ? (
               <div className="empty-inline" style={{ padding: "18px" }}>
-                <strong>Calendrier libre</strong>
-                <span>Glissez une affiche approuvée vers une date</span>
+                <strong>Rien de plus cette semaine</strong>
+                <span>Les prochaines dates apparaîtront ici.</span>
               </div>
             ) : (
               thisWeek.slice(0, 7).map((p) => {
@@ -3222,22 +3631,6 @@ function HomeView({ posts, user, onCreate, onChat, onOpenTemplate, onGo, onOpen 
                 );
               })
             )}
-          </div>
-        </div>
-      </div>
-
-      <div className="home-grid dash-grid-bottom">
-        <div className="panel">
-          <div className="section-head">
-            <h2>Démarrer vite</h2>
-          </div>
-          <div className="quick-templates">
-            {TEMPLATES.map((t) => (
-              <button key={t.title} className="tmpl" type="button" onClick={() => onOpenTemplate(t.brief)}>
-                <strong>{t.title}</strong>
-                <span>{t.desc}</span>
-              </button>
-            ))}
           </div>
         </div>
 
@@ -3285,6 +3678,11 @@ function EditPostModal({ post, onClose, onSaved }) {
     networks: postNetworks(post),
     caption: post.caption || "",
     hashtags: post.hashtags || "",
+    blog_title: post.blog_title || "",
+    blog_body: post.blog_body || "",
+    blog_tags: post.blog_tags || "",
+    blog_community: post.blog_community || "",
+    site_url: post.site_url || "https://bricodari.tn",
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -3306,6 +3704,11 @@ function EditPostModal({ post, onClose, onSaved }) {
           networks: f.networks.length ? f.networks : ["instagram"],
           caption: f.caption.trim(),
           hashtags: f.hashtags.trim(),
+          blog_title: f.blog_title.trim(),
+          blog_body: f.blog_body.trim(),
+          blog_tags: f.blog_tags.trim(),
+          blog_community: f.blog_community.trim(),
+          site_url: f.site_url.trim(),
         }),
       });
       onSaved(updated);
@@ -3348,9 +3751,9 @@ function EditPostModal({ post, onClose, onSaved }) {
           <div className="field">
             <label>Réseaux</label>
             <div className="chip-row">
-              {["instagram", "facebook", "tiktok"].map((n) => (
-                <button key={n} type="button" className={`chip ${f.networks.includes(n) ? "on" : ""}`} onClick={() => toggleNet(n)}>
-                  {n}
+              {NETWORK_OPTIONS.map((n) => (
+                <button key={n.id} type="button" className={`chip ${f.networks.includes(n.id) ? "on" : ""}`} onClick={() => toggleNet(n.id)}>
+                  {n.label}
                 </button>
               ))}
             </div>
@@ -3363,6 +3766,28 @@ function EditPostModal({ post, onClose, onSaved }) {
         <div className="field">
           <label>Hashtags</label>
           <input value={f.hashtags} onChange={(e) => set("hashtags", e.target.value)} placeholder="#Bricodari #Promo" />
+        </div>
+        <div className="field">
+          <label>Titre blog (Tumblr / Reddit)</label>
+          <input value={f.blog_title} onChange={(e) => set("blog_title", e.target.value)} placeholder="Titre de l’article" />
+        </div>
+        <div className="field">
+          <label>Texte long</label>
+          <textarea value={f.blog_body} onChange={(e) => set("blog_body", e.target.value)} rows={6} placeholder="Article Tumblr ou publication Reddit…" />
+        </div>
+        <div className="field-row">
+          <div className="field">
+            <label>Tags</label>
+            <input value={f.blog_tags} onChange={(e) => set("blog_tags", e.target.value)} placeholder="Bricodari, bricolage, Tunisie" />
+          </div>
+          <div className="field">
+            <label>Communauté / blog</label>
+            <input value={f.blog_community} onChange={(e) => set("blog_community", e.target.value)} placeholder="r/… ou blog Tumblr" />
+          </div>
+        </div>
+        <div className="field">
+          <label>Lien vers le site</label>
+          <input value={f.site_url} onChange={(e) => set("site_url", e.target.value)} placeholder="https://bricodari.tn/…" />
         </div>
         {error ? <div className="error">{error}</div> : null}
         <div className="btn-row" style={{ marginTop: 14 }}>
@@ -3721,7 +4146,7 @@ function CalendarView({ posts, onOpen, onRefresh }) {
       <div className="topbar">
         <div>
           <h1>Calendrier</h1>
-          <p>Planification + file de diffusion par réseau</p>
+          <p>Dates de sortie. La file d’envoi se crée toute seule.</p>
         </div>
         <div className="btn-row">
           <div className="cal-view-tabs">
@@ -3869,7 +4294,8 @@ function CalendarView({ posts, onOpen, onRefresh }) {
           placements={pending.post.placements}
           format={pending.post.format || "feed"}
           allowPublishNow={["approved", "scheduled"].includes(pending.post.status)}
-          title="Programmer la publication"
+          title="Choisir la date"
+          dateOnly
           initialDate={new Date(year, month, pending.day, 10, 0, 0, 0)}
           existingPosts={pendingDayPosts.filter((p) => p.id !== pending.post.id)}
           onClose={() => setPending(null)}
@@ -3915,7 +4341,18 @@ function SettingsView() {
     meta_page_access_token: "",
     tiktok_client_key: "",
     tiktok_client_secret: "",
+    tiktok_access_token: "",
+    public_base_url: "",
+    frontend_base_url: "",
+    pinterest_app_id: "",
+    pinterest_app_secret: "",
+    tumblr_consumer_key: "",
+    tumblr_consumer_secret: "",
+    reddit_client_id: "",
+    reddit_client_secret: "",
   });
+  const [social, setSocial] = useState(null);
+  const [socialMsg, setSocialMsg] = useState("");
 
   async function load() {
     const d = await api("/settings/integrations");
@@ -3932,12 +4369,101 @@ function SettingsView() {
       meta_app_secret: "",
       meta_page_access_token: "",
       tiktok_client_secret: "",
+      tiktok_access_token: "",
+      public_base_url: d.oauth?.public_base_url || f.public_base_url || "",
+      frontend_base_url: d.oauth?.frontend_base_url || f.frontend_base_url || "",
+      pinterest_app_secret: "",
+      tumblr_consumer_secret: "",
+      reddit_client_secret: "",
     }));
+    try {
+      setSocial(await api("/accounts/social"));
+    } catch {
+      setSocial(null);
+    }
   }
 
   useEffect(() => {
     load().catch((e) => setError(e.message));
+    const q = new URLSearchParams(window.location.search);
+    const net = q.get("social");
+    if (net) {
+      setSocialMsg(q.get("ok") === "1" ? `${net} connecté` : `Connexion ${net} échouée${q.get("reason") ? ` : ${q.get("reason")}` : ""}`);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
   }, []);
+
+  async function saveSocialApp(section, fields, clearFields) {
+    setBusySection(section);
+    setError("");
+    try {
+      const payload = {};
+      fields.forEach((key) => {
+        const value = form[key];
+        if (typeof value === "string" && value.trim()) payload[key] = value.trim();
+      });
+      const d = await api("/settings/integrations", { method: "PUT", body: JSON.stringify(payload) });
+      setData(d);
+      setForm((f) => {
+        const next = { ...f };
+        clearFields.forEach((key) => {
+          next[key] = "";
+        });
+        return next;
+      });
+      setSocial(await api("/accounts/social"));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusySection("");
+    }
+  }
+
+  async function connectSocial(network) {
+    setBusySection(network);
+    setError("");
+    try {
+      const d = await api(`/accounts/social/${network}/start`, { method: "POST", body: "{}" });
+      window.location.href = d.url;
+    } catch (err) {
+      setError(err.message);
+      setBusySection("");
+    }
+  }
+
+  async function disconnectSocial(network) {
+    if (!window.confirm(`Déconnecter ${network} ?`)) return;
+    setBusySection(network);
+    try {
+      setSocial(await api(`/accounts/social/${network}`, { method: "DELETE" }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusySection("");
+    }
+  }
+
+  async function refreshSocial(network) {
+    setBusySection(network);
+    try {
+      setSocial(await api(`/accounts/social/${network}/refresh`, { method: "POST", body: "{}" }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusySection("");
+    }
+  }
+
+  async function chooseTarget(network, targetId) {
+    try {
+      setSocial(await api(`/accounts/social/${network}/target`, {
+        method: "POST",
+        body: JSON.stringify({ target_id: targetId }),
+      }));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
 
   function setField(key, value) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -3983,7 +4509,7 @@ function SettingsView() {
         <div className="topbar">
           <div>
             <h1>Paramètres</h1>
-            <p>Chaque connexion s’enregistre et se teste séparément</p>
+            <p>IA, publication, puis liaison des comptes</p>
           </div>
         </div>
         {error ? <div className="error">{error}</div> : null}
@@ -3997,7 +4523,7 @@ function SettingsView() {
       <div className="topbar">
         <div>
           <h1>Paramètres</h1>
-          <p>Chaque connexion s’enregistre et se teste séparément</p>
+          <p>IA, publication, puis liaison des comptes</p>
         </div>
       </div>
       {error ? <div className="error">{error}</div> : null}
@@ -4243,7 +4769,17 @@ function SettingsView() {
               autoComplete="off"
               value={form.tiktok_client_secret}
               onChange={(e) => setField("tiktok_client_secret", e.target.value)}
-              placeholder={data.tiktok.configured ? "Laisser vide pour conserver" : "Client Secret"}
+              placeholder={data.tiktok.client_key_masked ? "Laisser vide pour conserver" : "Client Secret"}
+            />
+          </div>
+          <div className="field">
+            <label>Jeton du compte</label>
+            <input
+              type="password"
+              autoComplete="off"
+              value={form.tiktok_access_token}
+              onChange={(e) => setField("tiktok_access_token", e.target.value)}
+              placeholder={data.tiktok.token_masked ? "Laisser vide pour conserver" : "Jeton de publication"}
             />
           </div>
           <div className="btn-row" style={{ marginTop: 12 }}>
@@ -4254,8 +4790,8 @@ function SettingsView() {
               onClick={() =>
                 saveAndTest(
                   "tiktok",
-                  ["tiktok_client_key", "tiktok_client_secret"],
-                  ["tiktok_client_secret"]
+                  ["tiktok_client_key", "tiktok_client_secret", "tiktok_access_token"],
+                  ["tiktok_client_secret", "tiktok_access_token"]
                 )
               }
             >
@@ -4264,6 +4800,212 @@ function SettingsView() {
           </div>
         </div>
       </div>
+
+      <section className="link-board">
+        <div className="link-board-head">
+          <div>
+            <p className="link-kicker">Comptes externes</p>
+            <h2>Liaison des réseaux</h2>
+            <p>Trois étapes, toujours dans le même ordre : adresse du studio, application du réseau, puis autorisation du compte.</p>
+          </div>
+          {socialMsg ? <div className={`link-toast ${socialMsg.includes("échou") ? "fail" : "ok"}`}>{socialMsg}</div> : null}
+        </div>
+
+        <ol className="link-steps">
+          <li className={form.public_base_url ? "done" : ""}>
+            <span>1</span>
+            <div>
+              <strong>Adresse du studio</strong>
+              <small>Où le réseau renvoie après autorisation</small>
+            </div>
+          </li>
+          <li>
+            <span>2</span>
+            <div>
+              <strong>Application</strong>
+              <small>ID + secret créés chez le réseau</small>
+            </div>
+          </li>
+          <li>
+            <span>3</span>
+            <div>
+              <strong>Compte client</strong>
+              <small>Le client autorise, sans mot de passe</small>
+            </div>
+          </li>
+        </ol>
+
+        <div className="link-urls panel">
+          <div className="section-head" style={{ padding: "0 0 12px" }}>
+            <h2>Étape 1 · Adresses</h2>
+          </div>
+          <div className="link-url-grid">
+            <div className="field">
+              <label>URL publique de l’API</label>
+              <input
+                value={form.public_base_url}
+                onChange={(e) => setField("public_base_url", e.target.value)}
+                placeholder="http://127.0.0.1:8001"
+              />
+            </div>
+            <div className="field">
+              <label>URL de retour vers l’interface</label>
+              <input
+                value={form.frontend_base_url}
+                onChange={(e) => setField("frontend_base_url", e.target.value)}
+                placeholder="http://127.0.0.1:5174"
+              />
+            </div>
+          </div>
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={busySection === "oauth"}
+            onClick={() => saveSocialApp("oauth", ["public_base_url", "frontend_base_url"], [])}
+          >
+            {busySection === "oauth" ? "Enregistrement…" : "Enregistrer les adresses"}
+          </button>
+        </div>
+
+        <div className="link-grid">
+          {[
+            {
+              id: "pinterest",
+              title: "Pinterest",
+              role: "Catalogue visuel · tableaux",
+              portal: "developers.pinterest.com",
+              targetLabel: "Tableau par défaut",
+              idKey: "pinterest_app_id",
+              secretKey: "pinterest_app_secret",
+              idLabel: "App ID",
+              configured: data.pinterest?.configured,
+              note: "",
+            },
+            {
+              id: "tumblr",
+              title: "Tumblr",
+              role: "Vitrine · blogs",
+              portal: "tumblr.com/oauth/apps",
+              targetLabel: "Blog par défaut",
+              idKey: "tumblr_consumer_key",
+              secretKey: "tumblr_consumer_secret",
+              idLabel: "Consumer Key",
+              configured: data.tumblr?.configured,
+              note: "",
+            },
+            {
+              id: "reddit",
+              title: "Reddit",
+              role: "Communautés · publications",
+              portal: "reddit.com/prefs/apps",
+              targetLabel: "Communauté par défaut",
+              idKey: "reddit_client_id",
+              secretKey: "reddit_client_secret",
+              idLabel: "Client ID",
+              configured: data.reddit?.configured,
+              note: "Publication automatique soumise à l’accord commercial de Reddit.",
+            },
+          ].map((net) => {
+            const st = social?.[net.id] || {};
+            const step = st.connected ? 3 : net.configured ? 2 : 1;
+            return (
+              <article className={`link-card ${st.connected ? "is-on" : ""}`} key={net.id} style={{ "--net": NET_COLORS[net.id] }}>
+                <header className="link-card-head">
+                  <div>
+                    <h3>{net.title}</h3>
+                    <p>{net.role}</p>
+                  </div>
+                  <span className={`link-status ${st.connected ? "on" : net.configured ? "ready" : ""}`}>
+                    {st.connected ? st.account_name || "Connecté" : net.configured ? "App prête" : "À configurer"}
+                  </span>
+                </header>
+
+                <div className="link-card-steps">
+                  <span className={step >= 1 ? "on" : ""}>App</span>
+                  <span className={step >= 2 ? "on" : ""}>Autoriser</span>
+                  <span className={step >= 3 ? "on" : ""}>Cible</span>
+                </div>
+
+                {net.note ? <p className="link-note">{net.note}</p> : null}
+
+                <div className="link-block">
+                  <small>Étape 2 · Application · {net.portal}</small>
+                  <div className="field">
+                    <label>{net.idLabel}</label>
+                    <input value={form[net.idKey]} onChange={(e) => setField(net.idKey, e.target.value)} placeholder={net.idLabel} />
+                  </div>
+                  <div className="field">
+                    <label>Secret</label>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={form[net.secretKey]}
+                      onChange={(e) => setField(net.secretKey, e.target.value)}
+                      placeholder={net.configured ? "Laisser vide pour conserver" : "Secret"}
+                    />
+                  </div>
+                  {st.redirect_uri ? (
+                    <div className="link-callback">
+                      <span>URL de retour à coller chez {net.title}</span>
+                      <code>{st.redirect_uri}</code>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => navigator.clipboard?.writeText(st.redirect_uri)}
+                      >
+                        Copier
+                      </button>
+                    </div>
+                  ) : null}
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={busySection === net.id}
+                    onClick={() => saveSocialApp(net.id, [net.idKey, net.secretKey, "public_base_url", "frontend_base_url"], [net.secretKey])}
+                  >
+                    {busySection === net.id ? "…" : "Enregistrer l’application"}
+                  </button>
+                </div>
+
+                <div className="link-block">
+                  <small>Étape 3 · Compte</small>
+                  <div className="btn-row">
+                    <button
+                      className="btn btn-primary"
+                      type="button"
+                      disabled={busySection === net.id || !net.configured}
+                      onClick={() => connectSocial(net.id)}
+                    >
+                      {st.connected ? "Reconnecter" : "Connecter le compte"}
+                    </button>
+                    {st.connected ? (
+                      <>
+                        <button className="btn" type="button" disabled={busySection === net.id} onClick={() => refreshSocial(net.id)}>
+                          Actualiser
+                        </button>
+                        <button className="btn" type="button" disabled={busySection === net.id} onClick={() => disconnectSocial(net.id)}>
+                          Déconnecter
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                  {st.connected && (st.targets || []).length ? (
+                    <div className="field">
+                      <label>{net.targetLabel}</label>
+                      <select value={st.default_target || ""} onChange={(e) => chooseTarget(net.id, e.target.value)}>
+                        {(st.targets || []).map((t) => (
+                          <option key={t.id} value={t.id}>{t.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+                </div>
+              </article>
+            );
+          })}
+
+        </div>
+      </section>
 
       <BrandKitPanel />
     </>
@@ -6271,7 +7013,7 @@ function UsersView({ me }) {
     <>
       <div className="topbar">
         <div>
-          <h1>Comptes</h1>
+          <h1>Équipe</h1>
           <p>Gérez qui peut se connecter à la plateforme et ce que chacun peut faire</p>
         </div>
         <div className="btn-row">
@@ -6509,6 +7251,12 @@ export default function App() {
     return () => window.removeEventListener("bss:logout", onLogout);
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("social")) setPage("settings");
+  }, [user]);
+
   if (booting) {
     return (
       <div className="login-page">
@@ -6580,17 +7328,30 @@ export default function App() {
           </button>
         ) : null}
         <nav className="nav">
-          {visibleNav.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={page === item.id ? "active" : ""}
-              onClick={() => setPage(item.id)}
-            >
-              <Icon name={item.icon} />
-              {item.label}
-            </button>
-          ))}
+          {NAV_GROUPS.map((group) => {
+            const items = visibleNav.filter((n) => n.group === group.id);
+            if (!items.length) return null;
+            return (
+              <div className="nav-group" key={group.id}>
+                {group.label ? <div className="nav-group-label">{group.label}</div> : null}
+                {items.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.hint}
+                    className={page === item.id ? "active" : ""}
+                    onClick={() => setPage(item.id)}
+                  >
+                    <Icon name={item.icon} />
+                    <span className="nav-text">
+                      <span>{item.label}</span>
+                      <small>{item.hint}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            );
+          })}
         </nav>
         <div className="sidebar-foot">
           <RemindersBell

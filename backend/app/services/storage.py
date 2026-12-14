@@ -83,6 +83,18 @@ def save_bytes(data: bytes, folder: str = "posters", ext_hint: str = "") -> str:
     return f"/uploads/{folder}/{name}"
 
 
+def save_video_bytes(data: bytes, folder: str = "videos") -> str:
+    """Enregistre un MP4 et renvoie l'URL `/uploads/<folder>/<fichier>.mp4`."""
+    if len(data) < 1000 or data[4:8] != b"ftyp":
+        raise ValueError("Fichier vidéo MP4 non reconnu")
+    folder = re.sub(r"[^a-z0-9_-]", "", folder.lower()) or "videos"
+    target_dir = upload_root() / folder
+    target_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}.mp4"
+    (target_dir / name).write_bytes(data)
+    return f"/uploads/{folder}/{name}"
+
+
 def decode_data_url(data_url: str) -> tuple[bytes, str]:
     raw = (data_url or "").strip()
     content_type = "image/jpeg"

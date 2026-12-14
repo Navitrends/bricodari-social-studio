@@ -5,15 +5,61 @@ export const NET_COLORS = {
   instagram: "#c13584",
   facebook: "#1877f2",
   tiktok: "#111111",
+  pinterest: "#e60023",
+  tumblr: "#36465d",
+  reddit: "#ff4500",
 };
 
 export const DELIVERY_LABELS = {
-  queued: { label: "En file", cls: "queued" },
-  publishing: { label: "Envoi…", cls: "publishing" },
+  queued: { label: "En attente", cls: "queued" },
+  publishing: { label: "En attente", cls: "queued" },
   published: { label: "Publié", cls: "published" },
   failed: { label: "Échec", cls: "failed" },
+  manual: { label: "En attente", cls: "queued" },
   cancelled: { label: "Annulé", cls: "cancelled" },
 };
+
+export function deliveryView(row) {
+  const failed = row?.status === "failed";
+  const published = row?.status === "published";
+  const label = row?.status_label || DELIVERY_LABELS[row?.status]?.label || "En attente";
+  const cls = published ? "published" : failed ? "failed" : "queued";
+  return {
+    label,
+    cls,
+    reason: failed ? (row.reason || row.last_error || "L’envoi a échoué, sans détail renvoyé par le réseau.") : "",
+    url: row?.external_url || "",
+    linkMissing: Boolean(row?.link_missing || (published && !row?.external_url)),
+  };
+}
+
+export function groupDeliveriesByNetwork(rows) {
+  const active = (rows || []).filter((d) => d.status !== "cancelled");
+  const order = [];
+  const map = {};
+  for (const row of active) {
+    if (!map[row.network]) {
+      map[row.network] = [];
+      order.push(row.network);
+    }
+    map[row.network].push(row);
+  }
+  return order.map((network) => {
+    const items = map[network];
+    const failed = items.some((d) => d.status === "failed");
+    const published = items.length > 0 && items.every((d) => d.status === "published");
+    const status = failed ? "failed" : published ? "published" : "waiting";
+    const label = failed ? "Échec" : published ? "Publié" : "En attente";
+    const urls = items.map((d) => d.external_url).filter(Boolean);
+    const reasons = items
+      .filter((d) => d.status === "failed")
+      .map((d) => deliveryView(d).reason)
+      .filter(Boolean);
+    return { network, items, status, label, urls, reasons };
+  });
+}
+
+export const BLOG_NET_IDS = ["tumblr", "reddit"];
 
 export function placementLabel(p) {
   return (
@@ -23,12 +69,335 @@ export function placementLabel(p) {
       reel: "Reels",
       video: "Vidéo",
       fil: "Fil",
+      pin: "Épingle",
+      photo: "Photo",
+      link: "Lien",
+      post: "Publication",
+      answer: "Réponse",
     }[p] || p
   );
 }
 
 export function networkLabelFr(n) {
-  return { instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok" }[n] || n;
+  return {
+    instagram: "Instagram",
+    facebook: "Facebook",
+    tiktok: "TikTok",
+    pinterest: "Pinterest",
+    tumblr: "Tumblr",
+    reddit: "Reddit",
+  }[n] || n;
+}
+
+const VIDEO_MOTIONS = [
+  { id: "push_in", label: "Zoom lent" },
+  { id: "orbit", label: "Rotation" },
+  { id: "light_sweep", label: "Reflet lumière" },
+  { id: "float", label: "Flottement" },
+];
+
+const BLOG_NETWORKS = ["tumblr", "reddit"];
+
+function needsBlogContent(post) {
+  const nets = post?.networks?.length
+    ? post.networks
+    : String(post?.network || "").split(",").map((s) => s.trim());
+  return Boolean(post?.blog_body || nets.some((n) => BLOG_NETWORKS.includes(n)));
+}
+
+/** Contenu long pour Tumblr et Reddit */
+export function BlogPanel({ post, disabled = false, onChanged }) {
+  const [open, setOpen] = useState(() => needsBlogContent(post));
+  const [title, setTitle] = useState(post.blog_title || "");
+  const [body, setBody] = useState(post.blog_body || "");
+  const [tags, setTags] = useState(post.blog_tags || "");
+  const [community, setCommunity] = useState(post.blog_community || "");
+  const [site, setSite] = useState(post.site_url || "https://bricodari.tn");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState("");
+
+  useEffect(() => {
+    setTitle(post.blog_title || "");
+    setBody(post.blog_body || "");
+    setTags(post.blog_tags || "");
+    setCommunity(post.blog_community || "");
+    setSite(post.site_url || "https://bricodari.tn");
+    if (needsBlogContent(post)) setOpen(true);
+  }, [post.id, post.blog_title, post.blog_body, post.blog_tags, post.blog_community, post.site_url, post.network, (post.networks || []).join(",")]);
+
+  async function save(extra = {}) {
+    setBusy("save");
+    setError("");
+    try {
+      const updated = await api(`/posts/${post.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          blog_title: title.trim(),
+          blog_body: body.trim(),
+          blog_tags: tags.trim(),
+          blog_community: community.trim(),
+          site_url: site.trim(),
+          ...extra,
+        }),
+      });
+      onChanged?.(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function generate() {
+    setBusy("ai");
+    setError("");
+    try {
+      const updated = await api(`/posts/${post.id}/blog`, { method: "POST", body: "{}" });
+      onChanged?.(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function packText() {
+    const lines = [title.trim(), "", body.trim()];
+    if (site.trim()) lines.push("", `Lien : ${site.trim()}`);
+    if (tags.trim()) lines.push(`Tags : ${tags.trim()}`);
+    if (community.trim()) lines.push(`Communauté / blog : ${community.trim()}`);
+    return lines.join("\n").trim();
+  }
+
+  async function copyPack(kind) {
+    const text = packText();
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      document.body.appendChild(area);
+      area.select();
+      ok = document.execCommand("copy");
+      area.remove();
+    }
+    if (!ok) {
+      setError("Copie impossible dans ce navigateur");
+      return;
+    }
+    setError("");
+    setCopied(kind);
+    setTimeout(() => setCopied(""), 1800);
+  }
+
+  if (!open) {
+    return (
+      <section className="drawer-copy blog-panel">
+        <div className="drawer-copy-head">
+          <h3>Contenu blog</h3>
+          <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => setOpen(true)}>
+            Préparer Tumblr / Reddit
+          </button>
+        </div>
+        <p className="drawer-net-hint">Ces pages demandent un titre et un texte long, pas seulement l’affiche.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="drawer-copy blog-panel">
+      <div className="drawer-copy-head">
+        <h3>Contenu blog</h3>
+        <div className="btn-row">
+          <button type="button" className="btn btn-sm" disabled={disabled || busy === "ai"} onClick={generate}>
+            {busy === "ai" ? "Rédaction…" : "✨ Rédiger avec l’IA"}
+          </button>
+        </div>
+      </div>
+      <p className="drawer-net-hint">Pour Tumblr et Reddit. L’affiche illustre ; le texte porte le message.</p>
+      <div className="field">
+        <label>Titre</label>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={disabled} placeholder="Titre de l’article ou de la question" />
+      </div>
+      <div className="field">
+        <label>Texte long</label>
+        <textarea value={body} onChange={(e) => setBody(e.target.value)} disabled={disabled} rows={7} placeholder="Article Tumblr ou publication Reddit…" />
+      </div>
+      <div className="field-row">
+        <div className="field">
+          <label>Tags</label>
+          <input value={tags} onChange={(e) => setTags(e.target.value)} disabled={disabled} placeholder="Bricodari, chauffage, Tunisie" />
+        </div>
+        <div className="field">
+          <label>Communauté / blog</label>
+          <input value={community} onChange={(e) => setCommunity(e.target.value)} disabled={disabled} placeholder="r/… ou nom du blog Tumblr" />
+        </div>
+      </div>
+      <div className="field">
+        <label>Lien vers le site</label>
+        <input value={site} onChange={(e) => setSite(e.target.value)} disabled={disabled} placeholder="https://bricodari.tn/…" />
+      </div>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary btn-sm" disabled={disabled || busy === "save"} onClick={() => save()}>
+          {busy === "save" ? "Enregistrement…" : "Enregistrer le contenu blog"}
+        </button>
+        <button type="button" className="btn btn-sm" disabled={!body.trim()} onClick={() => copyPack("blog")}>
+          {copied === "blog" ? "Copié" : "Copier pour Tumblr / Reddit"}
+        </button>
+      </div>
+      {error ? <div className="error">{error}</div> : null}
+    </section>
+  );
+}
+
+/** Animation de l'affiche en clip Reel / TikTok (Higgsfield image-to-video) */
+export function VideoPanel({ post, disabled = false, onChanged }) {
+  const [motion, setMotion] = useState("push_in");
+  const [duration, setDuration] = useState(5);
+  const [extra, setExtra] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const processing = post.video_status === "processing";
+
+  useEffect(() => {
+    if (!processing) return undefined;
+    let alive = true;
+    const t = setInterval(async () => {
+      try {
+        const updated = await api(`/posts/${post.id}/video`);
+        if (alive && updated.video_status !== "processing") onChanged?.(updated);
+      } catch (err) {
+        if (alive) setError(err.message);
+      }
+    }, 6000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [processing, post.id]);
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api(`/posts/${post.id}/video`, {
+        method: "POST",
+        body: JSON.stringify({ motion, duration, prompt: extra }),
+      });
+      onChanged?.(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!window.confirm("Supprimer cette vidéo ?")) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api(`/posts/${post.id}/video`, { method: "DELETE" });
+      onChanged?.(updated);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!post.image_url) return null;
+
+  return (
+    <section className="drawer-copy video-panel">
+      <div className="drawer-copy-head">
+        <h3>Vidéo Reel / TikTok</h3>
+        {post.video_url && !processing ? (
+          <div className="btn-row">
+            <a className="btn btn-sm" href={post.video_url} download target="_blank" rel="noreferrer">
+              Télécharger
+            </a>
+            <button type="button" className="btn btn-sm" disabled={busy || disabled} onClick={remove}>
+              Supprimer
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {post.video_url && !processing ? (
+        <video className="video-player" src={post.video_url} controls loop playsInline poster={post.image_url} />
+      ) : null}
+
+      {processing ? (
+        <div className="video-progress">
+          <span className="video-spinner" />
+          <div>
+            <strong>Animation en cours…</strong>
+            <small>1 à 3 minutes — vous pouvez fermer, la vidéo continue.</small>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="drawer-net-hint">
+            {post.video_url ? "Refaire avec un autre mouvement :" : "Animez l’affiche en clip court pour Reels et TikTok."}
+          </p>
+          <div className="chip-row">
+            {VIDEO_MOTIONS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`chip ${motion === m.id ? "on" : ""}`}
+                disabled={disabled}
+                onClick={() => setMotion(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <div className="chip-row" style={{ marginTop: 8 }}>
+            {[5, 10].map((d) => (
+              <button
+                key={d}
+                type="button"
+                className={`chip ${duration === d ? "on" : ""}`}
+                disabled={disabled}
+                onClick={() => setDuration(d)}
+              >
+                {d} s
+              </button>
+            ))}
+          </div>
+          <input
+            className="video-extra"
+            value={extra}
+            onChange={(e) => setExtra(e.target.value)}
+            placeholder="Précision optionnelle (ex. étincelles autour de la perceuse)"
+            disabled={disabled}
+          />
+          <div className="btn-row" style={{ marginTop: 10 }}>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy || disabled} onClick={start}>
+              {busy ? "Envoi…" : post.video_url ? "Regénérer la vidéo" : "🎬 Animer en vidéo"}
+            </button>
+          </div>
+          <small className="video-note">Les textes et prix peuvent bouger légèrement — vérifiez avant publication.</small>
+        </>
+      )}
+
+      {post.video_status === "failed" && post.video_error ? <div className="error">{post.video_error}</div> : null}
+      {error ? <div className="error">{error}</div> : null}
+    </section>
+  );
 }
 
 /** Aperçu créa dans cadres Feed 1:1 / Story·Reel 9:16 */
@@ -59,84 +428,128 @@ export function PlacementPreview({ imageUrl, caption }) {
   );
 }
 
-export function DeliveryPanel({ postId, deliveries: initial, onChanged, embedded = true }) {
+/** Récapitulatif « Ce qui part » : affiche (image + légende) vs blog (texte long). */
+export function DiffusionPlan({ post, networks, onGoTab }) {
+  const nets = networks || [];
+  const posterNets = nets.filter((n) => !BLOG_NET_IDS.includes(n));
+  const blogNets = [...nets.filter((n) => BLOG_NET_IDS.includes(n))];
+
+  const hasImage = Boolean(post.image_url);
+  const hasCaption = Boolean((post.caption || "").trim());
+  const checks = [
+    { label: "Titre", ok: Boolean((post.blog_title || "").trim()) },
+    { label: "Texte long", ok: Boolean((post.blog_body || "").trim()) },
+    { label: "Tags", ok: Boolean((post.blog_tags || "").trim()), optional: true },
+    { label: "Lien site", ok: Boolean((post.site_url || "").trim()), optional: true },
+  ];
+  if (blogNets.includes("reddit")) {
+    checks.push({ label: "Communauté (subreddit)", ok: Boolean((post.blog_community || "").trim()) });
+  }
+  const blogBlocking = checks.some((c) => !c.ok && !c.optional);
+
+  const Mark = ({ ok, optional }) => (
+    <span className={`plan-mark ${ok ? "ok" : optional ? "opt" : "ko"}`}>{ok ? "✓" : optional ? "–" : "!"}</span>
+  );
+
+  return (
+    <div className="diffusion-plan">
+      {posterNets.length ? (
+        <div className="plan-card">
+          <h4>Affiche · {posterNets.map(networkLabelFr).join(", ")}</h4>
+          <ul>
+            <li><Mark ok={hasImage} /> Image de l’affiche</li>
+            <li><Mark ok={hasCaption} /> Légende</li>
+          </ul>
+        </div>
+      ) : null}
+      {blogNets.length ? (
+        <div className="plan-card">
+          <h4>Blog / réponse · {blogNets.map(networkLabelFr).join(", ")}</h4>
+          <ul>
+            {blogNets.includes("tumblr") ? <li><Mark ok={hasImage} /> Image jointe (Tumblr)</li> : null}
+            {checks.map((c) => (
+              <li key={c.label}><Mark ok={c.ok} optional={c.optional} /> {c.label}</li>
+            ))}
+          </ul>
+          {blogBlocking ? (
+            <button type="button" className="btn btn-sm" onClick={() => onGoTab?.("content")}>
+              Compléter dans l’onglet Textes
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <p className="drawer-net-hint">
+          Pas de contenu blog : ajoutez Tumblr ou Reddit pour diffuser aussi un texte long.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function DeliveryPanel({ postId, deliveries: initial, embedded = true }) {
   const [rows, setRows] = useState(initial || []);
-  const [busy, setBusy] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
     setRows(initial || []);
   }, [initial, postId]);
 
-  async function refresh() {
-    try {
-      const data = await api(`/posts/${postId}/deliveries`);
-      setRows(data || []);
-      onChanged?.(data);
-    } catch (err) {
-      setError(err.message);
+  useEffect(() => {
+    let stop = false;
+    async function load() {
+      try {
+        const data = await api(`/posts/${postId}/deliveries`);
+        if (!stop) setRows(data || []);
+      } catch (err) {
+        if (!stop) setError(err.message);
+      }
     }
-  }
+    load();
+    const timer = setInterval(load, 20000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [postId]);
 
-  async function sync() {
-    setBusy("sync");
-    setError("");
-    try {
-      const data = await api(`/posts/${postId}/deliveries/sync`, { method: "POST" });
-      setRows(data || []);
-      onChanged?.(data);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function retry(id) {
-    setBusy(id);
-    setError("");
-    try {
-      const row = await api(`/deliveries/${id}/retry`, { method: "POST" });
-      setRows((l) => l.map((x) => (x.id === id ? row : x)));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(null);
-    }
-  }
-
+  const groups = groupDeliveriesByNetwork(rows);
   const body = (
     <>
       {error ? <div className="error">{error}</div> : null}
-      {!rows.length ? (
-        <p className="drawer-net-hint">Aucune cible en file — cliquez « Générer la file » ou programmez la diffusion.</p>
+      {!groups.length ? (
+        <p className="drawer-net-hint">La file se crée toute seule dès que la date est choisie.</p>
       ) : (
         <div className="delivery-list">
-          {rows.map((d) => {
-            const meta = DELIVERY_LABELS[d.status] || { label: d.status, cls: "" };
+          {groups.map((group) => {
+            const cls = group.status === "failed" ? "failed" : group.status === "published" ? "published" : "queued";
             return (
-              <div className={`delivery-row ${meta.cls}`} key={d.id}>
-                <span className="delivery-net" style={{ "--net": NET_COLORS[d.network] || "#64748b" }}>
-                  {networkLabelFr(d.network)} · {placementLabel(d.placement)}
+              <div className={`delivery-row delivery-net-card ${cls}`} key={group.network}>
+                <span className="delivery-net" style={{ "--net": NET_COLORS[group.network] || "#64748b" }}>
+                  {networkLabelFr(group.network)}
+                  <small className="delivery-places">
+                    {group.items.map((d) => placementLabel(d.placement)).join(" · ")}
+                  </small>
                 </span>
-                <span className={`delivery-badge ${meta.cls}`}>{meta.label}</span>
-                {d.status === "failed" ? (
-                  <button type="button" className="btn btn-sm" disabled={busy === d.id} onClick={() => retry(d.id)}>
-                    {busy === d.id ? "…" : "Retry"}
-                  </button>
+                <span className={`delivery-badge ${cls}`}>{group.label}</span>
+                {group.urls.length ? (
+                  <span className="delivery-links">
+                    {group.items.filter((d) => d.external_url).map((d) => (
+                      <a key={d.id} className="delivery-link" href={d.external_url} target="_blank" rel="noreferrer">
+                        Voir le post{group.items.length > 1 ? ` · ${placementLabel(d.placement)}` : ""}
+                      </a>
+                    ))}
+                  </span>
+                ) : group.status === "published" ? (
+                  <small className="delivery-err">Publié, mais le réseau n’a pas renvoyé le lien. Sans ce lien, la mise en ligne ne peut pas être prouvée.</small>
                 ) : null}
-                {d.last_error ? <small className="delivery-err">{d.last_error}</small> : null}
+                {group.reasons.length ? (
+                  <small className="delivery-err">{group.reasons.join(" ")}</small>
+                ) : null}
               </div>
             );
           })}
         </div>
       )}
-      <div className="btn-row" style={{ marginTop: 8 }}>
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={refresh}>Actualiser</button>
-        <button type="button" className="btn btn-sm" disabled={busy === "sync"} onClick={sync}>
-          {busy === "sync" ? "Sync…" : "Générer la file"}
-        </button>
-      </div>
     </>
   );
 
@@ -340,9 +753,14 @@ export function QueueView({ onOpen, embedded = false }) {
                   {networkLabelFr(it.network)} · {placementLabel(it.placement)}
                 </span>
                 <small>
-                  {it.when_label} · {DELIVERY_LABELS[it.status]?.label || it.status}
+                  {it.when_label} · {deliveryView(it).label}
                 </small>
-                {it.last_error ? <em className="queue-err">{it.last_error}</em> : null}
+                {deliveryView(it).reason ? <em className="queue-err">{deliveryView(it).reason}</em> : null}
+                {it.external_url ? (
+                  <a href={it.external_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+                    Voir le post
+                  </a>
+                ) : null}
               </div>
             </button>
           ))}
@@ -355,10 +773,9 @@ export function QueueView({ onOpen, embedded = false }) {
     return (
       <div className="cal-delivery-queue">
         <div className="section-head">
-          <h2>File de diffusion</h2>
-          <button className="btn btn-sm" type="button" onClick={load}>↻</button>
+          <h2>Statut par réseau</h2>
         </div>
-        <p className="cal-queue-hint">Par réseau · emplacement</p>
+        <p className="cal-queue-hint">En attente, publié ou échec</p>
         {list}
       </div>
     );
@@ -368,10 +785,9 @@ export function QueueView({ onOpen, embedded = false }) {
     <>
       <div className="topbar">
         <div>
-          <h1>File d’attente</h1>
-          <p>Publications planifiées par réseau et emplacement</p>
+          <h1>Statut par réseau</h1>
+          <p>En attente, publié, ou échec avec la raison</p>
         </div>
-        <button className="btn" type="button" onClick={load}>Actualiser</button>
       </div>
       <div className="panel">{list}</div>
     </>

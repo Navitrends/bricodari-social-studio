@@ -44,10 +44,24 @@ class SocialPost(Base):
 
     caption: Mapped[str] = mapped_column(Text, default="")
     hashtags: Mapped[str] = mapped_column(Text, default="")
+    # Contenu long pour Tumblr / Reddit / Quora
+    blog_title: Mapped[str] = mapped_column(String(300), default="")
+    blog_body: Mapped[str] = mapped_column(Text, default="")
+    blog_tags: Mapped[str] = mapped_column(Text, default="")
+    blog_community: Mapped[str] = mapped_column(String(255), default="")
+    site_url: Mapped[str] = mapped_column(String(1024), default="")
+    include_quora: Mapped[bool] = mapped_column(Boolean, default=False)
     image_prompt: Mapped[str] = mapped_column(Text, default="")
     image_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     # Album / carrousel : JSON liste d'URLs, image_url = couverture
     image_urls: Mapped[str] = mapped_column(Text, default="[]")
+
+    # Vidéo animée depuis l'affiche (Reel / TikTok) — "" | processing | completed | failed
+    video_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
+    video_status: Mapped[str] = mapped_column(String(32), default="")
+    video_request_id: Mapped[str] = mapped_column(String(128), default="")
+    video_prompt: Mapped[str] = mapped_column(Text, default="")
+    video_error: Mapped[str] = mapped_column(Text, default="")
 
     review_note: Mapped[str] = mapped_column(Text, default="")
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -134,7 +148,8 @@ class DeliveryTarget(Base):
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str] = mapped_column(Text, default="")
-    external_id: Mapped[str] = mapped_column(String(255), default="")  # id post Meta/TikTok plus tard
+    external_id: Mapped[str] = mapped_column(String(255), default="")
+    external_url: Mapped[str] = mapped_column(String(1024), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field
 from app.core.config import get_settings
 from app.core.deps import get_current_user, require_editor
 from app.models.entities import User
-from app.services import ads_studio, affiche, claude, higgsfield, openai_svc, vision_check
+from app.services import ads_studio, affiche, blog_copy, claude, higgsfield, openai_svc, vision_check
+from app.models.entities import SocialPost
 
 router = APIRouter()
 
@@ -45,6 +46,14 @@ class AfficheIn(BaseModel):
     instructions: str = ""
 
 
+class BlogIn(BaseModel):
+    product_name: str = ""
+    title: str = ""
+    offer_text: str = ""
+    caption: str = ""
+    site_url: str = ""
+
+
 @router.post("/copy")
 async def generate_copy(
     payload: BriefIn,
@@ -58,6 +67,24 @@ async def generate_copy(
     if settings.openai_api_key:
         return await openai_svc.generate_copy(brief)
     return await claude.generate_copy(brief)
+
+
+@router.post("/blog")
+async def generate_blog_draft(
+    payload: BlogIn,
+    _: Annotated[User, Depends(require_editor)],
+) -> dict[str, Any]:
+    """Rédige le texte long avant que la publication existe."""
+    row = SocialPost(
+        product_name=payload.product_name or "",
+        title=payload.title or payload.product_name or "",
+        offer_text=payload.offer_text or "",
+        caption=payload.caption or "",
+        site_url=(payload.site_url or "").strip() or blog_copy.DEFAULT_SITE,
+        blog_community="",
+    )
+    data, source = await blog_copy.generate_blog_copy(row)
+    return {"source": source, **data}
 
 
 @router.post("/image")
